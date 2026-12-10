@@ -31,7 +31,8 @@ done
   `bash.dnf: { name: curl, state: present }`. Ansible resolves them through
   `--module-path library`. No file transfer needed.
 - **JSON modules (4):** `bash.get_url`, `bash.hostname`, `bash.known_hosts`,
-  `bash.yum_repository` — read args from the `ARGS_JSON` environment variable.
+  `bash.yum_repository` — also work as normal tasks now, but still accept
+  args from the `ARGS_JSON` environment variable for direct calls.
   Their playbooks **ship `library/` to `/tmp/bashmods`** on the target, then call
   the script directly with `command:` + `environment: { ARGS_JSON: ... }`. These
   must run with `connection: ssh` (not `local`) so the module can escalate via

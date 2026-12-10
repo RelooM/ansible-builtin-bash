@@ -16,7 +16,8 @@ A collection of Ansible modules written entirely in **Bash** — no Python, no p
 - **Minimal system support** — Embedded Linux, containers, routers, or any system without Python
 - **Internal privilege escalation** — Modules call `sudo -n` themselves. No Ansible `become` required
 - **No `jq` needed** — All JSON output is built with pure Bash string quoting
-- **Ansible-native args bridge** — Modules accept the standard args-file invocation used by modern ansible-core
+- **Ansible-native args bridge** — Modules read the args file ansible-core passes to non-Python modules, including quoted values with spaces, YAML lists and booleans
+- **Check mode** — `--check` / `check_mode: true` reports what would change without touching the host
 
 ## Quick Start
 
@@ -136,6 +137,33 @@ Full index, invocation styles, and the design pattern are in
 ```bash
 ansible-playbook -i inventory playbooks/test_dnf.yml --module-path library --limit redhat
 ```
+
+## How Arguments Are Passed
+
+ansible-core runs non-Python modules as `<module> <args_file>`. The args file holds
+`key=value` pairs, with each value quoted by Python's `shlex.quote()`. A shared
+block at the top of every module (the *args bridge*) parses it like a POSIX shell,
+so values with spaces, quotes or regex characters arrive intact. It also:
+
+| Ansible sends | Module receives |
+|---------------|-----------------|
+| `line='a b c'` | `line=a b c` |
+| `True` / `False` (YAML booleans) | `true` / `false` |
+| `['nginx', 'curl']` (YAML list) | `nginx,curl` |
+| `None` (null option) | option omitted, so the module default applies |
+| `_ansible_check_mode=True` | `ANSIBLE_CHECK_MODE=true` |
+
+Modules can still be run by hand with plain arguments, e.g.
+`bash library/bash.group.sh name=deploy state=present`.
+
+## Check Mode
+
+All modules support check mode. In check mode they run their read-only queries,
+skip every command that would modify the host, and return `changed: true` when a
+change would have been made. Where the outcome cannot be known without acting, a
+module assumes a change: `bash.rpm_key` without `key_id`,
+`bash.subscription_manager` registration, `state: latest` package updates, and
+`bash.reboot`.
 
 ## Module Output
 

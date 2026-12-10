@@ -76,6 +76,23 @@ done
 echo '{"changed": false, "msg": "Module stub — replace with real logic"}'
 ```
 
+## Args Bridge and Check Mode
+
+Every module starts with the same *args bridge* block (between
+`# ---- Ansible-native args bridge ----` and `# ---- end args bridge ----`). Keep it
+identical across modules. It turns the args file ansible-core passes into
+`key=value` arguments in `$@`, and it also does the following:
+
+- Python `True`/`False` become `true`/`false`.
+- Python lists (`['a', 'b']`) become `a,b`.
+- `None` options are dropped.
+- `ANSIBLE_CHECK_MODE` is set to `true` or `false`.
+- The final arguments are copied into the `ANSIBLE_ARGS` array.
+
+In check mode a module must not modify the host. Gate every mutating command on
+`[ "${ANSIBLE_CHECK_MODE:-false}" = true ]`, usually inside the module's
+`run_cmd`-style helper, and still report `changed: true` when a change would happen.
+
 ## Output Convention
 
 - **Always** output a single JSON object on stdout.
