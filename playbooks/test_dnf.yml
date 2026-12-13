@@ -9,11 +9,164 @@
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_dnf.yml --module-path library --limit redhat
 # No `become:` needed — the module escalates via internal sudo -n.
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: redhat
   gather_facts: true
   vars:
     test_pkg: wget
   pre_tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - test_pkg is defined and test_pkg | string | length > 0
+          - test_pkg is string
+          - test_pkg is match('^[A-Za-z0-9][A-Za-z0-9.+_-]*$')
+        fail_msg: "test_pkg must be a package name matching ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ (no commas, spaces or shell metacharacters)"
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+
+    - name: NEG bash.dnf — rejects bad state
+      bash.dnf:
+        name: nonexistent-neg-test
+        state: bogus
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - neg_state is not changed
+          - "'state must be one of:' in neg_state.msg"
+        fail_msg: "expected validation failure, got: {{ neg_state }}"
+        quiet: true
+
+    - name: NEG bash.dnf — rejects bad use_backend
+      bash.dnf:
+        name: nonexistent-neg-test
+        state: present
+        use_backend: bogus
+      register: neg_backend
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_backend rejected
+      ansible.builtin.assert:
+        that:
+          - neg_backend is failed
+          - neg_backend is not changed
+          - "'use_backend must be one of:' in neg_backend.msg"
+        fail_msg: "expected validation failure, got: {{ neg_backend }}"
+        quiet: true
+
+    - name: NEG bash.dnf — rejects missing name
+      bash.dnf:
+        state: present
+      register: neg_name
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_name is failed
+          - neg_name is not changed
+          - "'one of name, list, autoremove is required' in neg_name.msg"
+        fail_msg: "expected validation failure, got: {{ neg_name }}"
+        quiet: true
+
+    - name: NEG bash.dnf — rejects non-boolean flag
+      bash.dnf:
+        name: nonexistent-neg-test
+        state: present
+        skip_broken: maybe
+      register: neg_bool
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean flag rejected
+      ansible.builtin.assert:
+        that:
+          - neg_bool is failed
+          - neg_bool is not changed
+          - "'skip_broken must be a boolean' in neg_bool.msg"
+        fail_msg: "expected validation failure, got: {{ neg_bool }}"
+        quiet: true
+
+    - name: NEG bash.dnf — rejects non-integer lock_timeout
+      bash.dnf:
+        name: nonexistent-neg-test
+        state: present
+        lock_timeout: abc
+      register: neg_int
+      ignore_errors: true
+    - name: NEG ASSERT — non-integer lock_timeout rejected
+      ansible.builtin.assert:
+        that:
+          - neg_int is failed
+          - neg_int is not changed
+          - "'lock_timeout must be a non-negative integer' in neg_int.msg"
+        fail_msg: "expected validation failure, got: {{ neg_int }}"
+        quiet: true
+
+    - name: NEG bash.dnf — rejects relative conf_file
+      bash.dnf:
+        name: nonexistent-neg-test
+        state: present
+        conf_file: relative/dnf.conf
+      register: neg_path
+      ignore_errors: true
+    - name: NEG ASSERT — relative conf_file rejected
+      ansible.builtin.assert:
+        that:
+          - neg_path is failed
+          - neg_path is not changed
+          - "'conf_file must be an absolute path' in neg_path.msg"
+        fail_msg: "expected validation failure, got: {{ neg_path }}"
+        quiet: true
+
+    - name: NEG bash.dnf — rejects security with state=absent
+      bash.dnf:
+        name: nonexistent-neg-test
+        state: absent
+        security: true
+      register: neg_requires
+      ignore_errors: true
+    - name: NEG ASSERT — security with state=absent rejected
+      ansible.builtin.assert:
+        that:
+          - neg_requires is failed
+          - neg_requires is not changed
+          - "'security requires state=present or latest' in neg_requires.msg"
+        fail_msg: "expected validation failure, got: {{ neg_requires }}"
+        quiet: true
+
+    - name: NEG bash.dnf — rejects bad use_sudo
+      bash.dnf:
+        name: nonexistent-neg-test
+        state: present
+        use_sudo: maybe
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+
+    - name: NEG bash.dnf — rejects unknown parameter
+      bash.dnf:
+        name: nonexistent-neg-test
+        state: present
+        bogus_param: 1
+      register: neg_unknown
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unknown is failed
+          - neg_unknown is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+        quiet: true
+
     - name: BASELINE — ensure test package is absent (clean start)
       bash.dnf:
         name: "{{ test_pkg }}"

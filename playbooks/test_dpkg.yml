@@ -6,12 +6,140 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_dpkg.yml --module-path library --limit debian
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: debian
   gather_facts: true
   vars:
     deb_url: "http://archive.ubuntu.com/ubuntu/pool/universe/h/hello/hello_2.10-2ubuntu4_amd64.deb"
     deb_name: hello
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - deb_url is defined and deb_url | string | length > 0
+          - deb_url is string
+          - deb_url is match('^https?://[A-Za-z0-9._~:/?#@!*,%+=&-]+$')
+          - deb_name is defined and deb_name | string | length > 0
+          - deb_name is string
+          - deb_name is match('^[A-Za-z0-9][A-Za-z0-9.+_-]*$')
+        fail_msg: "deb_url must be an http(s):// URL without spaces, quotes, backslashes or ;|$` characters, and deb_name a package name matching ^[A-Za-z0-9][A-Za-z0-9.+_-]*$"
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.dpkg — rejects bad selection
+      bash.dpkg:
+        name: nonexistent-neg-test
+        selection: bogus
+      register: neg_0
+      ignore_errors: true
+    - name: NEG ASSERT — bad selection rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0 is failed
+          - neg_0 is not changed
+          - "'selection must be one of:' in neg_0.msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+    - name: NEG bash.dpkg — rejects bad state
+      bash.dpkg:
+        name: nonexistent-neg-test
+        selection: hold
+        state: bogus
+      register: neg_1
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'state must be one of:' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+    - name: NEG bash.dpkg — rejects missing name
+      bash.dpkg:
+        selection: hold
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2 is failed
+          - neg_2 is not changed
+          - "'name is required' in neg_2.msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+    - name: NEG bash.dpkg — rejects deb together with selection
+      bash.dpkg:
+        selection: hold
+        deb: /tmp/nonexistent-neg-test.deb
+      register: neg_3
+      ignore_errors: true
+    - name: NEG ASSERT — deb together with selection rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'deb and selection are mutually exclusive' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+    - name: NEG bash.dpkg — rejects bad force option
+      bash.dpkg:
+        deb: /tmp/nonexistent-neg-test.deb
+        force: force-bogus
+      register: neg_4
+      ignore_errors: true
+    - name: NEG ASSERT — bad force option rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'force must be one of:' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
+    - name: NEG bash.dpkg — rejects bad use_sudo
+      bash.dpkg:
+        name: nonexistent-neg-test
+        selection: hold
+        use_sudo: maybe
+      register: neg_5
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_5 is failed
+          - neg_5 is not changed
+          - "'use_sudo must be one of:' in neg_5.msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+        quiet: true
+    - name: NEG bash.dpkg — rejects relative deb path
+      bash.dpkg:
+        deb: relative.deb
+      register: neg_6
+      ignore_errors: true
+    - name: NEG ASSERT — relative deb path rejected
+      ansible.builtin.assert:
+        that:
+          - neg_6 is failed
+          - neg_6 is not changed
+          - "'deb must be an absolute path' in neg_6.msg"
+        fail_msg: "expected validation failure, got: {{ neg_6 }}"
+        quiet: true
+    - name: NEG bash.dpkg — rejects unknown parameter
+      bash.dpkg:
+        name: nonexistent-neg-test
+        selection: hold
+        bogus_param: 1
+      register: neg_7
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_7 is failed
+          - neg_7 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_7.msg"
+        fail_msg: "expected validation failure, got: {{ neg_7 }}"
+        quiet: true
+
     - name: Download a sample .deb to /tmp (via get_url module)
       bash.get_url:
         url: "{{ deb_url }}"
@@ -42,14 +170,7 @@
         fail_msg: "bash.dpkg test failed"
       when: deb_dl is success
 
-    - name: CLEANUP — purge package (always)
-      bash.dpkg:
-        name: "{{ deb_name }}"
-        state: absent
-      when: deb_dl is success
-      failed_when: false
-
-    - name: CLEANUP — remove downloaded .deb (always)
+    - name: CLEANUP — remove the installed package via its .deb (always)
       bash.dpkg:
         deb: "/tmp/{{ deb_name }}.deb"
         state: absent

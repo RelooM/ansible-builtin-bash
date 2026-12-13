@@ -237,15 +237,24 @@ to_destination=""
 state=""
 wait=""
 use_sudo="auto"
+# Accepted, not implemented (documented in docs/bash.iptables.md): validated only.
+ip_version=""
+match=""
+comment=""
+ctstate=""
+v_set=""
+v_flush=""
+policy=""
+rule=""
 
 # ---- Helper: JSON-safe string quoting ----
 jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
-  s="${s//$'\\n'/\\n}"
-  s="${s//$'\\r'/\\r}"
-  s="${s//$'\\t'/\\t}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
 
@@ -339,7 +348,6 @@ run_cmd() {
 }
 
 # ---- Argument parsing ----
-PARSE_ERROR=""
 while [ $# -gt 0 ]; do
   case "$1" in
     table=*) table="${1#*=}" ;;
@@ -363,36 +371,121 @@ while [ $# -gt 0 ]; do
     state=*) state="${1#*=}" ;;
     wait=*) wait="${1#*=}" ;;
     use_sudo=*) use_sudo="${1#*=}" ;;
-    *) PARSE_ERROR="${PARSE_ERROR}Unknown parameter: ${1%%=*}; " ;;
+    ip_version=*) ip_version="${1#*=}" ;;  # accepted, not implemented
+    match=*) match="${1#*=}" ;;  # accepted, not implemented
+    comment=*) comment="${1#*=}" ;;  # accepted, not implemented
+    ctstate=*) ctstate="${1#*=}" ;;  # accepted, not implemented
+    set=*) v_set="${1#*=}" ;;  # accepted, not implemented
+    flush=*) v_flush="${1#*=}" ;;  # accepted, not implemented
+    policy=*) policy="${1#*=}" ;;  # accepted, not implemented
+    rule=*) rule="${1#*=}" ;;  # accepted, not implemented
   esac
   shift
 done
 
-[ -n "$chain" ] || { FAILED=true; MSG="Missing required argument: chain"; emit_result; }
-[ -n "$state" ] || { FAILED=true; MSG="Missing required argument: state"; emit_result; }
-[ -z "$PARSE_ERROR" ] || { FAILED=true; MSG="$PARSE_ERROR"; emit_result; }
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+_fail() { FAILED=true; MSG="$1"; emit_result; }
+
+_unknown=""
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  case "${_a%%=*}" in
+    table|chain|rule_num|action|protocol|source|destination|jump|in_interface|out_interface|\
+    fragment|gateway|set_counters|destination_port|source_port|to_ports|to_source|to_destination|\
+    state|wait|use_sudo) ;;
+    ip_version|match|comment|ctstate|set|flush|policy|rule) ;;  # accepted, not implemented
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+
+[ -n "$chain" ] || _fail "chain is required"
+[ -n "$state" ] || _fail "state is required"
 
 case "$table" in
   filter|nat|mangle|raw|security) ;;
-  *) FAILED=true; MSG="Invalid table: $table. Choices: filter, nat, mangle, raw, security"; emit_result ;;
+  *) _fail "table must be one of: filter, nat, mangle, raw, security; got '$table'" ;;
 esac
 
 case "$action" in
   insert|append) ;;
-  *) FAILED=true; MSG="Invalid action: $action. Choices: insert, append"; emit_result ;;
+  *) _fail "action must be one of: insert, append; got '$action'" ;;
 esac
 
 case "$state" in
   present|absent) ;;
-  *) FAILED=true; MSG="Invalid state: $state. Choices: present, absent"; emit_result ;;
+  *) _fail "state must be one of: present, absent; got '$state'" ;;
 esac
 
-[ -z "$rule_num" ] || { [[ "$rule_num" =~ ^[0-9]+$ ]] || { FAILED=true; MSG="rule_num must be a non-negative integer"; emit_result; }; }
-[ -z "$wait" ] || { [[ "$wait" =~ ^[0-9]+$ ]] || { FAILED=true; MSG="wait must be a non-negative integer"; emit_result; }; }
+case "$ip_version" in
+  ""|ipv4|ipv6) ;;
+  *) _fail "ip_version must be one of: ipv4, ipv6; got '$ip_version'" ;;
+esac
 
-case "$fragment" in
-  true|false) ;;
-  *) FAILED=true; MSG="fragment must be 'true' or 'false'"; emit_result ;;
+case "$policy" in
+  ""|ACCEPT|DROP|QUEUE|RETURN) ;;
+  *) _fail "policy must be one of: ACCEPT, DROP, QUEUE, RETURN; got '$policy'" ;;
+esac
+
+if [ -n "$protocol" ]; then
+  # Any protocol name from /etc/protocols (tcp, sctp, esp, gre, ...) or a number 0-255,
+  # optionally negated with a leading '!'.
+  _pv="${protocol#!}"; _pv="${_pv#"${_pv%%[![:space:]]*}"}"
+  if [[ "$_pv" =~ ^[0-9]+$ ]]; then
+    [ "${#_pv}" -le 3 ] && [ $((10#$_pv)) -le 255 ] || _fail "protocol must be a protocol name (e.g. tcp, udp, icmp, all) or a number 0-255; got '$protocol'"
+  else
+    [[ "$_pv" =~ ^[A-Za-z0-9_-]+$ ]] || _fail "protocol must be a protocol name (e.g. tcp, udp, icmp, all) or a number 0-255; got '$protocol'"
+  fi
+fi
+
+[ -z "$rule_num" ] || [[ "$rule_num" =~ ^[0-9]+$ ]] || _fail "rule_num must be a non-negative integer; got '$rule_num'"
+[ -z "$wait" ] || [[ "$wait" =~ ^[0-9]+$ ]] || _fail "wait must be a non-negative integer; got '$wait'"
+if [ "$action" = insert ] && [ "$state" = present ] && [ -z "$rule_num" ]; then
+  _fail "rule_num is required when action=insert"
+fi
+
+for _b in fragment v_set v_flush; do
+  _v="${!_b}"
+  if [ -n "$_v" ]; then
+    _n="$(_norm_bool "$_v")"
+    _label="$_b"; [ "$_b" = v_set ] && _label=set; [ "$_b" = v_flush ] && _label=flush
+    [ "$_n" != INVALID ] || _fail "$_label must be a boolean (true/false/yes/no); got '$_v'"
+    printf -v "$_b" '%s' "$_n"
+  fi
+done
+[ -n "$fragment" ] || fragment=false
+
+for _p in source_port destination_port; do
+  _v="${!_p}"
+  if [ -n "$_v" ]; then
+    # Ports, service names, ranges (':'), comma lists, optional leading '!'; no whitespace/metacharacters.
+    [[ "$_v" =~ ^!?[A-Za-z0-9_.+:,-]+$ ]] || _fail "$_p must be a port, service name or range (e.g. 80, 80:443, 80,443, http); got '$_v'"
+    # Purely numeric parts must be valid ports.
+    while IFS= read -r _n; do
+      [[ "$_n" =~ ^[0-9]+$ ]] || continue
+      [ "${#_n}" -le 5 ] && [ "$((10#$_n))" -ge 0 ] && [ "$((10#$_n))" -le 65535 ] || _fail "$_p must be between 0 and 65535; got '$_v'"
+    done < <(printf '%s\n' "${_v#!}" | tr ':,' '\n\n')
+  fi
+done
+
+if [ -n "$ctstate" ]; then
+  IFS=',' read -r -a _cts <<< "$ctstate"
+  for _c in "${_cts[@]}"; do
+    case "$_c" in
+      NEW|ESTABLISHED|RELATED|INVALID|UNTRACKED) ;;
+      *) _fail "ctstate must be a comma-separated list of: NEW, ESTABLISHED, RELATED, INVALID, UNTRACKED; got '$ctstate'" ;;
+    esac
+  done
+fi
+
+if [ -n "$to_destination" ] && [ "$jump" != "DNAT" ]; then _fail "to_destination requires jump=DNAT"; fi
+if [ -n "$to_source" ] && [ "$jump" != "SNAT" ]; then _fail "to_source requires jump=SNAT"; fi
+
+case "${use_sudo,,}" in
+  auto|true|false) use_sudo="${use_sudo,,}" ;;
+  yes) use_sudo=true ;;
+  no) use_sudo=false ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
 esac
 
 detect_sudo

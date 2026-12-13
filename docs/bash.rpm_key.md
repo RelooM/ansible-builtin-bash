@@ -109,3 +109,13 @@ deploy ALL=(root) NOPASSWD: /usr/bin/rpm --import *, /usr/bin/rpm -e gpg-pubkey-
         key: https://www.redhat.com/security/data/fd431d51.txt
         state: present
 ```
+
+## Input validation
+
+Inputs are validated before the module touches the host (no sudo, no `rpm`, no download). A failure returns `failed: true` with a message and exit code 1:
+
+- Unknown parameters: `Unsupported parameter(s): <names>`.
+- `state` must be `present` or `absent`; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`; `validate_certs` must be a boolean.
+- `state=present` requires `key`, which must be an `http://`, `https://` or `file://` URL or an absolute path.
+- `state=absent` requires one of `key_id`, `key`.
+- `key_id` must be 8-40 hex digits, optionally prefixed with `0x` (whitespace inside a fingerprint is ignored).

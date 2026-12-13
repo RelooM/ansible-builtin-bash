@@ -170,3 +170,14 @@ deploy ALL=(root) NOPASSWD: /usr/sbin/groupadd *, /usr/sbin/groupmod *, /usr/sbi
 - The `system` flag translates to `-r` / `--system` for `groupadd` (RHEL/Debian/Ubuntu) — creates a group with a GID from the system range (typically < 1000).
 - The `local` flag is accepted but ignored — this module only manages local groups via `/etc/group`. It exists for Ansible playbooks that use `local: true` for compatibility.
 - The `non_unique` flag only takes effect when `gid` is also specified and the group already exists with a different GID. It passes `-o` / `--non-unique` to allow a duplicate GID.
+
+## Input validation
+
+Input is validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true`, exit code 1 and a clear `msg`. Unknown parameters are rejected (`Unsupported parameter(s): ...`). Boolean parameters accept `true/false/yes/no` (also `on/off/1/0`).
+
+- `name` is required and must match `^[A-Za-z_][A-Za-z0-9_.-]*\$?$`.
+- `state` must be `present` or `absent`.
+- `gid` must be an integer between 0 and 4294967294.
+- `non_unique` requires `gid`.
+- Booleans: `system`, `local`, `non_unique`, `force`.
+- `use_sudo` must be one of `auto`, `true`, `false`, `yes`, `no`.

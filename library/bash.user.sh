@@ -451,30 +451,34 @@ get_id_ranges() {
   done < /etc/login.defs
 }
 
-# Get ID ranges (if file exists)
-if [ -f /etc/login.defs ]; then
-  get_id_ranges
-fi
-
 # ---- Helper: check if a uid is in system range ----
 is_system_uid() {
   local uid_to_check="$1"
   [ "$uid_to_check" -ge "$SYS_UID_MIN" ] && [ "$uid_to_check" -le "$SYS_UID_MAX" ]
 }
 
-# ---- Helper: resolve uid_range string into min/max ----
+# ---- Helper: resolve uid_range string into min/max (pure string checks) ----
 parse_uid_range() {
-  local range="$1"
-  UID_RANGE_MIN="${range%%-*}"
-  UID_RANGE_MAX="${range##*-}"
-  # Validate
-  if [ -z "$UID_RANGE_MIN" ] || [ -z "$UID_RANGE_MAX" ]; then
+  local range="$1" re='^[0-9]+(-[0-9]+)?$'
+  if ! [[ "$range" =~ $re ]]; then
     FAILED=true
-    MSG="Invalid uid_range format: $range (expected min-max, e.g., 100-999)"
+    MSG="uid_range must be N-M (e.g. 100-999) or a single number; got '$range'"
     emit_result
   fi
-  case "$UID_RANGE_MIN" in ''|*[!0-9]*) FAILED=true; MSG="uid_range min must be non-negative integer"; emit_result ;; esac
-  case "$UID_RANGE_MAX" in ''|*[!0-9]*) FAILED=true; MSG="uid_range max must be non-negative integer"; emit_result ;; esac
+  UID_RANGE_MIN="${range%%-*}"
+  UID_RANGE_MAX="${range##*-}"
+  if [ "${#UID_RANGE_MIN}" -gt 10 ] || [ "${#UID_RANGE_MAX}" -gt 10 ] || \
+     [ "$((10#$UID_RANGE_MIN))" -gt 4294967294 ] || [ "$((10#$UID_RANGE_MAX))" -gt 4294967294 ]; then
+    FAILED=true
+    MSG="uid_range must be between 0 and 4294967294; got '$range'"
+    emit_result
+  fi
+  UID_RANGE_MIN=$((10#$UID_RANGE_MIN)); UID_RANGE_MAX=$((10#$UID_RANGE_MAX))
+  if [ "$UID_RANGE_MIN" -gt "$UID_RANGE_MAX" ]; then
+    FAILED=true
+    MSG="uid_range must be N-M with min <= max; got '$range'"
+    emit_result
+  fi
 }
 
 # ---- Helper: check if current UID is in system range ----
@@ -511,7 +515,6 @@ get_current_user() {
 }
 
 # ---- Argument parsing ----
-PARSE_ERROR=""
 for arg in "$@"; do
   case "${arg}" in
     *=*)
@@ -548,40 +551,103 @@ for arg in "$@"; do
       if bool_true "$val"; then append=true; else append=false; fi ;;
     use_sudo)    use_sudo="$val" ;;
     *)
-      PARSE_ERROR="${PARSE_ERROR}Unknown parameter: $key; " ;;
+      # unknown keys are reported by the validation block below
+      ;;
   esac
 done
 
-# ---- Detect sudo ----
-detect_sudo
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+_unknown=""
+for _a in "$@"; do
+  case "${_a%%=*}" in
+    name|state|uid|group|groups|home|shell|system|comment|password|remove|create_home|move_home|non_unique|skeleton|uid_range|force|append|use_sudo) ;;
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+_vfail() { FAILED=true; MSG="$1"; emit_result; }
+[ -z "$_unknown" ] || _vfail "Unsupported parameter(s): $_unknown"
 
-# ---- Validate parameters ----
-[ -n "$name" ] || { FAILED=true; MSG="Missing required argument: name"; emit_result; }
-[ -z "$PARSE_ERROR" ] || { FAILED=true; MSG="$PARSE_ERROR"; emit_result; }
+[ -n "$name" ] || _vfail "name is required"
+_re_name='^[A-Za-z_][A-Za-z0-9_.-]*\$?$'
+[[ "$name" =~ $_re_name ]] || _vfail "name must be a valid user name (letters, digits, _ . -, starting with a letter or _); got '$name'"
 
-# Validate state
 case "$state" in
   present|absent) ;;
-  *)
-    FAILED=true; MSG="Invalid state: $state. Valid values: present, absent"
-    emit_result
-    ;;
+  *) _vfail "state must be one of: present, absent; got '$state'" ;;
 esac
 
-# Validate uid if provided
-if [ -n "$uid" ]; then
-  case "$uid" in
-    ''|*[!0-9]*)
-      FAILED=true; MSG="UID must be a non-negative integer"
-      emit_result
+# Re-parse booleans strictly (the parser above is lenient), then normalise.
+for _arg in "$@"; do
+  case "${_arg%%=*}" in
+    system|remove|create_home|move_home|non_unique|force|append)
+      _k="${_arg%%=*}"; _v="${_arg#*=}"
+      if [ -n "$_v" ]; then
+        _b="$(_norm_bool "$_v")"
+        [ "$_b" != INVALID ] || _vfail "$_k must be a boolean (true/false/yes/no); got '$_v'"
+        printf -v "$_k" '%s' "$_b"
+      fi
       ;;
   esac
-fi
+done
 
-# Parse uid_range if provided
+_check_id() {  # _check_id <param> <value>
+  local re='^[0-9]+$'
+  [[ "$2" =~ $re ]] || _vfail "$1 must be a non-negative integer; got '$2'"
+  if [ "${#2}" -gt 10 ] || [ "$((10#$2))" -gt 4294967294 ]; then
+    _vfail "$1 must be between 0 and 4294967294; got '$2'"
+  fi
+}
+if [ -n "$uid" ]; then
+  _check_id uid "$uid"
+  uid=$((10#$uid))
+fi
 if [ -n "$uid_range" ]; then
   parse_uid_range "$uid_range"
 fi
+if [ "$non_unique" = true ] && [ -z "$uid" ]; then
+  _vfail "non_unique requires uid"
+fi
+
+if [ -n "$group" ]; then
+  if [[ "$group" =~ ^[0-9]+$ ]]; then
+    _check_id group "$group"
+  else
+    [[ "$group" =~ $_re_name ]] || _vfail "group must be a group name or numeric GID; got '$group'"
+  fi
+fi
+if [ -n "$groups" ]; then
+  IFS=',' read -r -a _gl <<< "$groups"
+  case "$groups" in ,*|*,|*,,*) _vfail "groups must be a comma-separated list of group names; got '$groups'" ;; esac
+  for _g in "${_gl[@]}"; do
+    if [[ "$_g" =~ ^[0-9]+$ ]]; then continue; fi
+    [[ "$_g" =~ $_re_name ]] || _vfail "groups must be a comma-separated list of group names; got '$groups'"
+  done
+fi
+for _p in home shell skeleton; do
+  _v="${!_p}"
+  if [ -n "$_v" ]; then
+    [[ "$_v" == /* ]] || _vfail "$_p must be an absolute path; got '$_v'"
+    [[ "$_v" != *$'\n'* ]] || _vfail "$_p must be a single-line path; got a multi-line value"
+  fi
+done
+[[ "$comment" != *$'\n'* && "$comment" != *:* ]] || _vfail "comment must be a single line without ':'; got '$comment'"
+[[ "$password" != *$'\n'* ]] || _vfail "password must be a single line without newlines; got a multi-line value"
+
+case "${use_sudo,,}" in
+  auto) use_sudo=auto ;;
+  true|yes) use_sudo=true ;;
+  false|no) use_sudo=false ;;
+  *) _vfail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
+
+# ---- Host access starts here ----
+if [ -f /etc/login.defs ]; then
+  get_id_ranges
+fi
+
+# ---- Detect sudo ----
+detect_sudo
 
 # ---- Get current user state ----
 get_current_user

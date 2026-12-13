@@ -219,9 +219,52 @@ for arg in "$@"; do
   esac
 done
 
-# Validation
-[ -z "$name" ] && { FAILED=true; MSG="Missing required parameter: name (package)"; emit_result; }
-[ -z "$question" ] && { FAILED=true; MSG="Missing required parameter: question"; emit_result; }
+# ---- Validate input (before any host access) ----
+_bad() { FAILED=true; MSG="$1"; emit_result; }
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+
+# Unknown parameters fail. `state` is accepted for ansible.builtin.debconf
+# compatibility (used in playbooks) but not implemented.
+_unknown=""
+for _a in "$@"; do
+  case "$_a" in
+    *=*) ;;
+    *) _unknown+="${_unknown:+, }$_a"; continue ;;
+  esac
+  case "${_a%%=*}" in
+    name|package|question|value|vtype|unseen|use_sudo|_ansible_*) ;;
+    state) ;; # accepted, not implemented
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+[ -n "$_unknown" ] && _bad "Unsupported parameter(s): $_unknown"
+
+[ -z "$name" ] && _bad "name is required"
+[ -z "$question" ] && _bad "question is required"
+if [[ "$question" =~ [[:space:]] ]]; then
+  _bad "question must be a debconf question name without whitespace; got '$question'"
+fi
+case "$vtype" in
+  string|boolean|select|multiselect|password|text|note|title|error|seen) ;;
+  *) _bad "vtype must be one of: string, boolean, select, multiselect, password, text, note, title, error, seen; got '$vtype'" ;;
+esac
+for _a in "$@"; do
+  case "$_a" in
+    unseen=?*)
+      _n="$(_norm_bool "${_a#*=}")"
+      [ "$_n" = INVALID ] && _bad "unseen must be a boolean (true/false/yes/no); got '${_a#*=}'"
+      unseen="$_n" ;;
+  esac
+done
+if [ "$vtype" = boolean ] && [ -n "$value" ]; then
+  [ "$(_norm_bool "$value")" = INVALID ] && _bad "value must be a boolean (true/false/yes/no) when vtype=boolean; got '$value'"
+fi
+case "${use_sudo,,}" in
+  auto|true|false) use_sudo="${use_sudo,,}" ;;
+  yes) use_sudo=true ;;
+  no) use_sudo=false ;;
+  *) _bad "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
 
 detect_sudo
 

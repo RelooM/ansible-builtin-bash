@@ -150,6 +150,7 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
@@ -198,6 +199,7 @@ emit_result() {
   out+="}}"
   out+="}"
   printf '%s\n' "$out"
+  [ "$FAILED" = true ] && exit 1
   exit 0
 }
 
@@ -214,13 +216,38 @@ for arg in "$@"; do
   esac
 done
 
-# ---- Validate state ----
+# ---- Validate input (before any host access) ----
+_unknown=""
+for _a in "$@"; do
+  case "${_a%%=*}" in
+    name|profile|state|use_sudo) ;;
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
+
 case "$STATE" in
   present|absent|recommended) ;;
-  *) FAILED=true; MSG="Invalid state '$STATE' (want present|absent|recommended)"; emit_result ;;
+  *) FAILED=true; MSG="state must be one of: present, absent, recommended; got '$STATE'"; emit_result ;;
+esac
+if [[ "$STATE" == "present" && -z "$PROFILE" ]]; then
+  FAILED=true; MSG="name is required when state=present"; emit_result
+fi
+_re_prof='^[A-Za-z0-9_.-]+$'
+if [[ -n "$PROFILE" && ! "$PROFILE" =~ $_re_prof ]]; then
+  FAILED=true; MSG="name must be a tuned profile name (letters, digits, _ . -); got '$PROFILE'"; emit_result
+fi
+case "${USE_SUDO,,}" in
+  auto) USE_SUDO=auto ;;
+  true|yes) USE_SUDO=true ;;
+  false|no) USE_SUDO=false ;;
+  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'"; emit_result ;;
 esac
 
 detect_sudo
+
+# sbin tools are not on non-root PATH on Debian/RHEL; append fallbacks (lowest priority).
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
 if ! command_exists tuned-adm; then
   FAILED=true; MSG="tuned-adm not found; is tuned installed?"; emit_result
@@ -234,8 +261,6 @@ if [[ "$STATE" == "recommended" ]]; then
   if [[ -z "$TARGET" ]]; then
     FAILED=true; MSG="tuned-adm recommend returned no profile."; emit_result
   fi
-elif [[ "$STATE" == "present" && -z "$TARGET" ]]; then
-  FAILED=true; MSG="name (profile) is required when state=present"; emit_result
 fi
 
 # ---- Read current active profile (empty if tuned is off) ----

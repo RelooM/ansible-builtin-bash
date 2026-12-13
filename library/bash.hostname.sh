@@ -127,9 +127,62 @@ _get() {
   [ -z "$v" ] && printf '%s' "$def" || printf '%s' "$v"
 }
 
+# ---- Validate input (before any host access) ----
+_fail() {
+  local m="$1"
+  m="${m//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
+  echo "{\"failed\":true,\"msg\":\"$m\"}"
+  exit 1
+}
+
+_jesc() {
+  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
+  printf '%s' "$m"
+}
+
+_unknown=""
+for _a in "$@"; do
+  case "$_a" in
+    *=*) ;;
+    *) _unknown+="${_unknown:+, }$_a"; continue ;;
+  esac
+  case "${_a%%=*}" in
+    name|use_sudo|_ansible_*) ;;
+    use) ;; # accepted, not implemented
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+# Keys of the legacy ARGS_JSON env var (works on single- and multi-line JSON).
+if [ -n "${ARGS_JSON:-}" ]; then
+  while IFS= read -r _k; do
+    case "$_k" in
+      name|use_sudo|use|_ansible_*) ;;
+      *) case ", $_unknown, " in *", $_k, "*) ;; *) _unknown+="${_unknown:+, }$_k" ;; esac ;;
+    esac
+  done < <(printf '%s' "$ARGS_JSON" | tr '\n\r\t' '   ' | grep -oE '"[A-Za-z_][A-Za-z0-9_-]*"[[:space:]]*:' | sed -E 's/^"//; s/"[[:space:]]*:$//')
+fi
+[ -n "$_unknown" ] && _fail "Unsupported parameter(s): $_unknown"
+
+name="$(_get name "")"
+[ -z "$name" ] && _fail "name is required"
+_hre='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+if [ "${#name}" -gt 253 ] || ! [[ "$name" =~ $_hre ]]; then
+  _fail "name must be a valid RFC 1123 hostname (letters, digits, hyphens; labels up to 63 chars; up to 253 total); got '$name'"
+fi
+_use="$(_get use both)"
+case "$_use" in
+  systemd|static|transient|pretty|both) ;;
+  *) _fail "use must be one of: systemd, static, transient, pretty, both; got '$_use'" ;;
+esac
+_us="${USE_SUDO:-$(_get use_sudo auto)}"
+case "${_us,,}" in
+  auto|true|false|yes|no|0|1) ;; # 0/1 kept for backward compatibility
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$_us'" ;;
+esac
+
 # sudo-aware: honour use_sudo. Default 'auto' escalates via sudo -n when the
 # connecting user is non-root (no Ansible become needed — matches rest of repo).
-case "${USE_SUDO:-$(_get use_sudo auto)}" in
+case "${_us,,}" in
   no|false|0) USE_SUDO=no ;;
   yes|true|1) USE_SUDO=yes ;;
   *)          USE_SUDO=auto ;;
@@ -146,13 +199,6 @@ run() {
     if sudo -n true 2>/dev/null; then sudo -n "$@"; else sudo "$@"; fi
   fi
 }
-
-name="$(_get name "")"
-
-if [ -z "$name" ]; then
-  echo "{\"failed\":true,\"msg\":\"'name' is required\"}"
-  exit 1
-fi
 
 # Determine current effective hostname across工具.
 current="$(hostnamectl --static 2>/dev/null)"
@@ -175,4 +221,4 @@ else
   fi
 fi
 
-echo "{\"changed\":$changed,\"name\":\"$name\",\"previous\":\"$current\",\"invocation\":{\"args\":{\"name\":\"$name\"}}}"
+echo "{\"changed\":$changed,\"name\":\"$name\",\"previous\":\"$(_jesc "$current")\",\"invocation\":{\"args\":{\"name\":\"$name\"}}}"

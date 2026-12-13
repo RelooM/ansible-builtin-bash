@@ -6,14 +6,160 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_debconf.yml --module-path library --limit debian
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: debian
   gather_facts: true
   vars:
     dc_pkg: "bash"          # universally present; safe to set a dummy selection
     dc_key: "bash/sh"
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - dc_pkg is defined and dc_pkg | string | length > 0
+          - dc_pkg is string
+          - dc_pkg is match('^[A-Za-z0-9][A-Za-z0-9.+_-]*$')
+          - dc_key is defined and dc_key | string | length > 0
+          - dc_key is string
+          - dc_key is match('^[A-Za-z0-9][A-Za-z0-9._+/-]*$')
+        fail_msg: "dc_pkg must be a package name (^[A-Za-z0-9][A-Za-z0-9.+_-]*$) and dc_key a debconf question such as 'bash/sh' (^[A-Za-z0-9][A-Za-z0-9._+/-]*$)"
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+
+    - name: NEG bash.debconf — rejects bad vtype
+      bash.debconf:
+        name: nonexistent-neg-test
+        question: nonexistent-neg-test/q
+        value: x
+        vtype: bogus
+      register: neg_vtype
+      ignore_errors: true
+    - name: NEG ASSERT — bad vtype rejected
+      ansible.builtin.assert:
+        that:
+          - neg_vtype is failed
+          - neg_vtype is not changed
+          - "'vtype must be one of:' in neg_vtype.msg"
+        fail_msg: "expected validation failure, got: {{ neg_vtype }}"
+        quiet: true
+
+    - name: NEG bash.debconf — rejects missing name
+      bash.debconf:
+        question: nonexistent-neg-test/q
+        value: x
+      register: neg_name
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_name is failed
+          - neg_name is not changed
+          - "'name is required' in neg_name.msg"
+        fail_msg: "expected validation failure, got: {{ neg_name }}"
+        quiet: true
+
+    - name: NEG bash.debconf — rejects missing question
+      bash.debconf:
+        name: nonexistent-neg-test
+        value: x
+      register: neg_question
+      ignore_errors: true
+    - name: NEG ASSERT — missing question rejected
+      ansible.builtin.assert:
+        that:
+          - neg_question is failed
+          - neg_question is not changed
+          - "'question is required' in neg_question.msg"
+        fail_msg: "expected validation failure, got: {{ neg_question }}"
+        quiet: true
+
+    - name: NEG bash.debconf — rejects question with whitespace
+      bash.debconf:
+        name: nonexistent-neg-test
+        question: "bad question"
+        value: x
+      register: neg_qspace
+      ignore_errors: true
+    - name: NEG ASSERT — question with whitespace rejected
+      ansible.builtin.assert:
+        that:
+          - neg_qspace is failed
+          - neg_qspace is not changed
+          - "'question must be a debconf question name without whitespace' in neg_qspace.msg"
+        fail_msg: "expected validation failure, got: {{ neg_qspace }}"
+        quiet: true
+
+    - name: NEG bash.debconf — rejects non-boolean value for vtype=boolean
+      bash.debconf:
+        name: nonexistent-neg-test
+        question: nonexistent-neg-test/q
+        value: maybe
+        vtype: boolean
+      register: neg_boolval
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean value for vtype=boolean rejected
+      ansible.builtin.assert:
+        that:
+          - neg_boolval is failed
+          - neg_boolval is not changed
+          - "'value must be a boolean' in neg_boolval.msg"
+        fail_msg: "expected validation failure, got: {{ neg_boolval }}"
+        quiet: true
+
+    - name: NEG bash.debconf — rejects non-boolean unseen
+      bash.debconf:
+        name: nonexistent-neg-test
+        question: nonexistent-neg-test/q
+        value: x
+        unseen: maybe
+      register: neg_unseen
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean unseen rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unseen is failed
+          - neg_unseen is not changed
+          - "'unseen must be a boolean' in neg_unseen.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unseen }}"
+        quiet: true
+
+    - name: NEG bash.debconf — rejects bad use_sudo
+      bash.debconf:
+        name: nonexistent-neg-test
+        question: nonexistent-neg-test/q
+        value: x
+        use_sudo: maybe
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+
+    - name: NEG bash.debconf — rejects unknown parameter
+      bash.debconf:
+        name: nonexistent-neg-test
+        question: nonexistent-neg-test/q
+        value: x
+        bogus_param: 1
+      register: neg_unknown
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unknown is failed
+          - neg_unknown is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+        quiet: true
+
     - name: Check debconf tooling
-      ansible.builtin.command: which -s debconf-get-selections
+      ansible.builtin.shell: "command -v debconf-get-selections >/dev/null 2>&1 || test -x /usr/sbin/debconf-get-selections || test -x /sbin/debconf-get-selections"
       register: dc_cmd
       changed_when: false
       failed_when: false

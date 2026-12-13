@@ -5,13 +5,23 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_systemd.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     unit_name: bashmods-test.service
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - unit_name is defined and unit_name is string and unit_name | length > 0
+          - unit_name | length <= 255
+          - unit_name is match('^[A-Za-z0-9_@-][A-Za-z0-9:_.@-]*[.]service$')
+        fail_msg: "Invalid input: unit_name must be a systemd unit name ending in .service with no slashes or spaces, matching ^[A-Za-z0-9_@-][A-Za-z0-9:_.@-]*[.]service$ (got '{{ unit_name | default('undefined') }}'). Nothing was changed."
+        quiet: true
+
     - name: Check systemctl availability
-      ansible.builtin.command: which -s systemctl
+      ansible.builtin.shell: "command -v systemctl >/dev/null 2>&1 || test -x /usr/sbin/systemctl || test -x /sbin/systemctl"
       register: sys_cmd
       changed_when: false
       failed_when: false
@@ -20,6 +30,135 @@
       ansible.builtin.debug:
         msg: "systemctl not available — skipping bash.systemd tests"
       when: sys_cmd.rc != 0
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.systemd — rejects bad state
+      bash.systemd:
+        name: nonexistent-neg-test.service
+        state: bogus
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - neg_state is not changed
+          - "'state must be one of:' in neg_state.msg"
+        fail_msg: "expected validation failure, got: {{ neg_state }}"
+        quiet: true
+    - name: NEG bash.systemd — rejects bad scope
+      bash.systemd:
+        name: nonexistent-neg-test.service
+        state: started
+        scope: bogus
+      register: neg_scope
+      ignore_errors: true
+    - name: NEG ASSERT — bad scope rejected
+      ansible.builtin.assert:
+        that:
+          - neg_scope is failed
+          - neg_scope is not changed
+          - "'scope must be one of:' in neg_scope.msg"
+        fail_msg: "expected validation failure, got: {{ neg_scope }}"
+        quiet: true
+    - name: NEG bash.systemd — rejects missing name
+      bash.systemd:
+        state: started
+      register: neg_noname
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_noname is failed
+          - neg_noname is not changed
+          - "'name is required' in neg_noname.msg"
+        fail_msg: "expected validation failure, got: {{ neg_noname }}"
+        quiet: true
+    - name: NEG bash.systemd — rejects non-boolean enabled
+      bash.systemd:
+        name: nonexistent-neg-test.service
+        enabled: maybe
+      register: neg_bool
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean enabled rejected
+      ansible.builtin.assert:
+        that:
+          - neg_bool is failed
+          - neg_bool is not changed
+          - "'enabled must be a boolean' in neg_bool.msg"
+        fail_msg: "expected validation failure, got: {{ neg_bool }}"
+        quiet: true
+    - name: NEG bash.systemd — rejects non-boolean daemon_reload
+      bash.systemd:
+        name: nonexistent-neg-test.service
+        daemon_reload: maybe
+      register: neg_bool_dr
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean daemon_reload rejected (valid JSON, failed)
+      ansible.builtin.assert:
+        that:
+          - neg_bool_dr is failed
+          - neg_bool_dr is not changed
+          - "'daemon_reload must be a boolean' in neg_bool_dr.msg"
+        fail_msg: "expected validation failure, got: {{ neg_bool_dr }}"
+        quiet: true
+    - name: NEG bash.systemd — rejects no action requested
+      bash.systemd:
+        name: nonexistent-neg-test.service
+      register: neg_none
+      ignore_errors: true
+    - name: NEG ASSERT — no action requested rejected
+      ansible.builtin.assert:
+        that:
+          - neg_none is failed
+          - neg_none is not changed
+          - "'one of state, enabled, masked, daemon_reload is required' in neg_none.msg"
+        fail_msg: "expected validation failure, got: {{ neg_none }}"
+        quiet: true
+    - name: NEG bash.systemd — rejects whitespace in name
+      bash.systemd:
+        name: "bad name.service"
+        state: started
+      register: neg_space
+      ignore_errors: true
+    - name: NEG ASSERT — whitespace in name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_space is failed
+          - neg_space is not changed
+          - "'name must be a unit name without whitespace' in neg_space.msg"
+        fail_msg: "expected validation failure, got: {{ neg_space }}"
+        quiet: true
+    - name: NEG bash.systemd — rejects bad use_sudo
+      bash.systemd:
+        name: nonexistent-neg-test.service
+        state: started
+        use_sudo: bogus
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+    - name: NEG bash.systemd — rejects unknown parameter
+      bash.systemd:
+        name: nonexistent-neg-test.service
+        state: started
+        bogus_param: 1
+      register: neg_unk
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unk is failed
+          - neg_unk is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unk.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unk }}"
+        quiet: true
 
     - name: Create harmless test unit file
       ansible.builtin.copy:
@@ -33,6 +172,7 @@
           [Install]
           WantedBy=multi-user.target
         mode: "0644"
+      become: true
       when: sys_cmd.rc == 0
 
     - name: bash.systemd — create + enable unit (run1, expect changed)
@@ -73,5 +213,6 @@
       ansible.builtin.file:
         path: "/etc/systemd/system/{{ unit_name }}"
         state: absent
+      become: true
       when: sys_cmd.rc == 0
       failed_when: false

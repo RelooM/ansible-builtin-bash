@@ -160,3 +160,15 @@ deploy ALL=(root) NOPASSWD: /usr/bin/cp /tmp/yum-repo-*.conf /etc/yum.repos.d/*.
 |---|---|
 | `present` | Create or update the `.repo` file in `/etc/yum.repos.d/`. Merges specified parameters, leaves unspecified parameters unchanged on existing files. |
 | `absent` | Remove the `.repo` file. No-op if the file does not exist. |
+
+## Input validation
+
+Inputs are validated before the module touches the host (no sudo, no file access). A failure prints `{"failed":true,"msg":"..."}` and exits 1:
+
+- Unknown parameters (from the Ansible args file or `ARGS_JSON`): `Unsupported parameter(s): <names>`.
+- `name` is required and may contain only letters, digits, `.`, `_`, `:` and `-`; `file` must be a plain filename.
+- `state` must be `present` or `absent`; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
+- `gpgcheck`, `repo_gpgcheck`, `sslverify`, `module_hotfixes`, `enabled`, `async` must be booleans; values are written to the file exactly as given.
+- `priority`, `cost`, `timeout` must be non-negative integers; `throttle` must look like `1.5M`.
+- `baseurl`, `gpgkey` (comma/space lists allowed), `mirrorlist`, `metalink` must be `http`, `https`, `ftp` or `file` URLs; `proxy` must be a URL or `_none_`.
+- `sslcacert`, `sslclientkey`, `sslclientcert` must be absolute paths; no value may contain a newline.

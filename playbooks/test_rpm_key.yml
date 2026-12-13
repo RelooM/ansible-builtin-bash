@@ -9,6 +9,125 @@
 - hosts: redhat
   gather_facts: true
   tasks:
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.rpm_key — rejects bad state
+      bash.rpm_key:
+        key: "/nonexistent-neg-test"
+        state: "bogus"
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - neg_state is not changed
+          - "'state must be one of:' in neg_state.msg"
+        fail_msg: "expected validation failure, got: {{ neg_state }}"
+        quiet: true
+
+    - name: NEG bash.rpm_key — rejects missing key for present
+      bash.rpm_key:
+        state: "present"
+      register: neg_req
+      ignore_errors: true
+    - name: NEG ASSERT — missing key for present rejected
+      ansible.builtin.assert:
+        that:
+          - neg_req is failed
+          - neg_req is not changed
+          - "'key is required when state=present' in neg_req.msg"
+        fail_msg: "expected validation failure, got: {{ neg_req }}"
+        quiet: true
+
+    - name: NEG bash.rpm_key — rejects absent without key or key_id
+      bash.rpm_key:
+        state: "absent"
+      register: neg_abs
+      ignore_errors: true
+    - name: NEG ASSERT — absent without key or key_id rejected
+      ansible.builtin.assert:
+        that:
+          - neg_abs is failed
+          - neg_abs is not changed
+          - "'one of key_id, key is required' in neg_abs.msg"
+        fail_msg: "expected validation failure, got: {{ neg_abs }}"
+        quiet: true
+
+    - name: NEG bash.rpm_key — rejects key that is not a URL or absolute path
+      bash.rpm_key:
+        key: "not-a-url"
+        state: "present"
+      register: neg_fmt
+      ignore_errors: true
+    - name: NEG ASSERT — key that is not a URL or absolute path rejected
+      ansible.builtin.assert:
+        that:
+          - neg_fmt is failed
+          - neg_fmt is not changed
+          - "'key must be an http(s):// or file:// URL' in neg_fmt.msg"
+        fail_msg: "expected validation failure, got: {{ neg_fmt }}"
+        quiet: true
+
+    - name: NEG bash.rpm_key — rejects non-hex key_id
+      bash.rpm_key:
+        key_id: "xyz"
+        state: "absent"
+      register: neg_kid
+      ignore_errors: true
+    - name: NEG ASSERT — non-hex key_id rejected
+      ansible.builtin.assert:
+        that:
+          - neg_kid is failed
+          - neg_kid is not changed
+          - "'key_id must be 8 to 40 hex digits' in neg_kid.msg"
+        fail_msg: "expected validation failure, got: {{ neg_kid }}"
+        quiet: true
+
+    - name: NEG bash.rpm_key — rejects non-boolean validate_certs
+      bash.rpm_key:
+        key: "/nonexistent-neg-test"
+        validate_certs: "maybe"
+      register: neg_bool
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean validate_certs rejected
+      ansible.builtin.assert:
+        that:
+          - neg_bool is failed
+          - neg_bool is not changed
+          - "'validate_certs must be a boolean' in neg_bool.msg"
+        fail_msg: "expected validation failure, got: {{ neg_bool }}"
+        quiet: true
+
+    - name: NEG bash.rpm_key — rejects bad use_sudo
+      bash.rpm_key:
+        key: "/nonexistent-neg-test"
+        use_sudo: "maybe"
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+
+    - name: NEG bash.rpm_key — rejects unknown parameter
+      bash.rpm_key:
+        key: "/nonexistent-neg-test"
+        bogus_param: 1
+      register: neg_unknown
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unknown is failed
+          - neg_unknown is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+        quiet: true
+
     - name: bash.rpm_key — absent bogus key (no-op, expect changed=false)
       bash.rpm_key:
         key: BADSIGBADKEY0000
@@ -23,7 +142,7 @@
 
     - name: bash.rpm_key — absent bogus key_id (no-op)
       bash.rpm_key:
-        key_id: BADSIGBADKEY0000
+        key_id: DEADBEEF0BADF00D
         state: absent
       register: rk_r3
 

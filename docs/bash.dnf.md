@@ -45,8 +45,8 @@ A pure Bash replacement for `ansible.builtin.dnf` — callable as **`bash.dnf:`*
 |---|---|---|---|
 | `update_cache` / `expire-cache` | bool | `false` | Refresh cache before transaction |
 | `update_only` | bool | `false` | Only update existing packages |
-| `bugfix` | bool | `false` | Only bugfix updates (state=latest) |
-| `security` | bool | `false` | Only security updates (state=latest) |
+| `bugfix` | bool | `false` | Only bugfix updates (state=present or latest) |
+| `security` | bool | `false` | Only security updates (state=present or latest) |
 
 ### Security & GPG
 | Parameter | Type | Default | Description |
@@ -74,7 +74,7 @@ A pure Bash replacement for `ansible.builtin.dnf` — callable as **`bash.dnf:`*
 | `autoremove` | bool | `false` | Remove orphaned leaf packages |
 | `exclude` | list/str | — | Packages to exclude |
 | `lock_timeout` | int | `30` | Lock wait timeout (seconds) |
-| `use_backend` | str | `auto` | `auto` / `dnf` / `dnf4` / `dnf5` |
+| `use_backend` | str | `auto` | `auto` / `dnf` / `dnf4` / `dnf5` (`yum` / `yum4` accepted, treated as `auto`) |
 | `use_sudo` | str/bool | `auto` | `auto` (auto-detect: sudo if non-root), `true` (always), `false` (never) |
 | `list` | str | — | Non-idempotent list commands |
 
@@ -153,3 +153,16 @@ deploy ALL=(root) NOPASSWD: /usr/bin/dnf install *, /usr/bin/dnf remove *, /usr/
 | `absent` | `dnf remove` | Remove if present, no-op if absent |
 | `latest` + `update_only` | `dnf update` | Update existing only, skip new |
 | `present` + `autoremove` | `dnf install` + `dnf autoremove` | Install + clean orphans |
+
+## Input validation
+
+Parameters are validated before any host access (no sudo, no package-manager call). Any failure returns `failed: true` with a `msg` and exit code 1.
+
+- Unknown parameters: `Unsupported parameter(s): <names>`
+- `state` must be one of `absent, present, installed, removed, latest`
+- `use_backend` must be one of `auto, dnf, dnf4, dnf5, yum, yum4` (`yum`/`yum4` fall back to auto-detection); `use_sudo` one of `auto, true, false, yes, no`
+- Booleans (`autoremove`, `update_cache`, `update_only`, `allow_downgrade`, `allowerasing`, `nobest`, `install_weak_deps`, `skip_broken`, `download_only`, `cacheonly`, `bugfix`, `security`, `disable_gpg_check`, `sslverify`, `validate_certs`) accept `true/false/yes/no/on/off/1/0`
+- `lock_timeout` must be a non-negative integer
+- `conf_file`, `installroot`, `download_dir` must be absolute paths
+- `bugfix` / `security` are rejected with `state=absent`/`removed` (they filter install and update); `update_only` only has an effect with `state=latest` and is otherwise ignored
+- One of `name`, `list`, `autoremove` is required

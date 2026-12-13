@@ -7,14 +7,29 @@
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_iptables.yml --module-path library
 # Requires iptables on the target (skipped if absent).
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     test_comment: "bashmods-iptables-test"
     test_port: "9998"
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - test_comment is defined and test_comment | string | length > 0
+          - test_comment is string
+          - test_comment is match('^[A-Za-z0-9._-]+$')
+          - test_comment | length <= 255
+          - test_port is defined and test_port | string | length > 0
+          - test_port | string is match('^[0-9]+$')
+          - test_port | int >= 1
+          - test_port | int <= 65535
+        fail_msg: "test_comment must match ^[A-Za-z0-9._-]+$ (max 255 chars) and test_port must be an integer in 1..65535"
+        quiet: true
+
     - name: Check iptables availability
-      ansible.builtin.command: which -s iptables
+      ansible.builtin.shell: "command -v iptables >/dev/null 2>&1 || test -x /usr/sbin/iptables || test -x /sbin/iptables"
       register: ipt_cmd
       changed_when: false
       failed_when: false
@@ -23,6 +38,247 @@
       ansible.builtin.debug:
         msg: "iptables not available — skipping bash.iptables tests"
       when: ipt_cmd.rc != 0
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.iptables — rejects bad table
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        table: bogus
+      register: neg_table
+      ignore_errors: true
+    - name: NEG ASSERT — bad table rejected
+      ansible.builtin.assert:
+        that:
+          - neg_table is failed
+          - neg_table is not changed
+          - "'table must be one of:' in neg_table.msg"
+        fail_msg: "expected validation failure, got: {{ neg_table }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects missing chain
+      bash.iptables:
+        state: absent
+      register: neg_chain
+      ignore_errors: true
+    - name: NEG ASSERT — missing chain rejected
+      ansible.builtin.assert:
+        that:
+          - neg_chain is failed
+          - neg_chain is not changed
+          - "'chain is required' in neg_chain.msg"
+        fail_msg: "expected validation failure, got: {{ neg_chain }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects bad state
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: bogus
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - neg_state is not changed
+          - "'state must be one of:' in neg_state.msg"
+        fail_msg: "expected validation failure, got: {{ neg_state }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects bad action
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        action: bogus
+      register: neg_action
+      ignore_errors: true
+    - name: NEG ASSERT — bad action rejected
+      ansible.builtin.assert:
+        that:
+          - neg_action is failed
+          - neg_action is not changed
+          - "'action must be one of:' in neg_action.msg"
+        fail_msg: "expected validation failure, got: {{ neg_action }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects insert without rule_num
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: present
+        action: insert
+      register: neg_insert
+      ignore_errors: true
+    - name: NEG ASSERT — insert without rule_num rejected
+      ansible.builtin.assert:
+        that:
+          - neg_insert is failed
+          - neg_insert is not changed
+          - "'rule_num is required when action=insert' in neg_insert.msg"
+        fail_msg: "expected validation failure, got: {{ neg_insert }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects non-integer rule_num
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        rule_num: abc
+      register: neg_rn
+      ignore_errors: true
+    - name: NEG ASSERT — non-integer rule_num rejected
+      ansible.builtin.assert:
+        that:
+          - neg_rn is failed
+          - neg_rn is not changed
+          - "'rule_num must be a non-negative integer' in neg_rn.msg"
+        fail_msg: "expected validation failure, got: {{ neg_rn }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects non-boolean fragment
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        fragment: maybe
+      register: neg_frag
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean fragment rejected
+      ansible.builtin.assert:
+        that:
+          - neg_frag is failed
+          - neg_frag is not changed
+          - "'fragment must be a boolean' in neg_frag.msg"
+        fail_msg: "expected validation failure, got: {{ neg_frag }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects bad protocol
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        protocol: "tcp; rm"
+      register: neg_proto
+      ignore_errors: true
+    - name: NEG ASSERT — bad protocol rejected
+      ansible.builtin.assert:
+        that:
+          - neg_proto is failed
+          - neg_proto is not changed
+          - "'protocol must be a protocol name' in neg_proto.msg"
+        fail_msg: "expected validation failure, got: {{ neg_proto }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects bad destination_port
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        destination_port: "80;id"
+      register: neg_port
+      ignore_errors: true
+    - name: NEG ASSERT — bad destination_port rejected
+      ansible.builtin.assert:
+        that:
+          - neg_port is failed
+          - neg_port is not changed
+          - "'destination_port must be a port, service name or range' in neg_port.msg"
+        fail_msg: "expected validation failure, got: {{ neg_port }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects out-of-range source_port
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        source_port: 70000
+      register: neg_portr
+      ignore_errors: true
+    - name: NEG ASSERT — out-of-range source_port rejected
+      ansible.builtin.assert:
+        that:
+          - neg_portr is failed
+          - neg_portr is not changed
+          - "'source_port must be between 0 and 65535' in neg_portr.msg"
+        fail_msg: "expected validation failure, got: {{ neg_portr }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects bad ctstate
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        ctstate: BOGUS
+      register: neg_ctstate
+      ignore_errors: true
+    - name: NEG ASSERT — bad ctstate rejected
+      ansible.builtin.assert:
+        that:
+          - neg_ctstate is failed
+          - neg_ctstate is not changed
+          - "'ctstate must be a comma-separated list of:' in neg_ctstate.msg"
+        fail_msg: "expected validation failure, got: {{ neg_ctstate }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects bad ip_version
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        ip_version: ipv5
+      register: neg_ipv
+      ignore_errors: true
+    - name: NEG ASSERT — bad ip_version rejected
+      ansible.builtin.assert:
+        that:
+          - neg_ipv is failed
+          - neg_ipv is not changed
+          - "'ip_version must be one of:' in neg_ipv.msg"
+        fail_msg: "expected validation failure, got: {{ neg_ipv }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects bad policy
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        policy: BOGUS
+      register: neg_policy
+      ignore_errors: true
+    - name: NEG ASSERT — bad policy rejected
+      ansible.builtin.assert:
+        that:
+          - neg_policy is failed
+          - neg_policy is not changed
+          - "'policy must be one of:' in neg_policy.msg"
+        fail_msg: "expected validation failure, got: {{ neg_policy }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects to_destination without jump=DNAT
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        jump: ACCEPT
+        to_destination: "10.0.0.1"
+      register: neg_todst
+      ignore_errors: true
+    - name: NEG ASSERT — to_destination without jump=DNAT rejected
+      ansible.builtin.assert:
+        that:
+          - neg_todst is failed
+          - neg_todst is not changed
+          - "'to_destination requires jump=DNAT' in neg_todst.msg"
+        fail_msg: "expected validation failure, got: {{ neg_todst }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects to_source without jump=SNAT
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        jump: ACCEPT
+        to_source: "10.0.0.1"
+      register: neg_tosrc
+      ignore_errors: true
+    - name: NEG ASSERT — to_source without jump=SNAT rejected
+      ansible.builtin.assert:
+        that:
+          - neg_tosrc is failed
+          - neg_tosrc is not changed
+          - "'to_source requires jump=SNAT' in neg_tosrc.msg"
+        fail_msg: "expected validation failure, got: {{ neg_tosrc }}"
+        quiet: true
+    - name: NEG bash.iptables — rejects unknown parameter
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        bogus_param: 1
+      register: neg_unk
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unk is failed
+          - neg_unk is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unk.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unk }}"
+        quiet: true
 
     - name: bash.iptables — add test rule (run1, expect changed)
       bash.iptables:

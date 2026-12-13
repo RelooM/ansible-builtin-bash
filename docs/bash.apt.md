@@ -199,3 +199,14 @@ The module auto-detects which apt backend to use:
 - By default, the module prefers `apt` over `apt-get` when both are available.
 - Set `force_apt_get: true` on older systems where `apt` is not installed or where `apt-get` behavior is required.
 - The `-y` (assume-yes) flag is always passed for non-interactive operation.
+
+## Input validation
+
+Arguments are validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true` and exit code 1:
+
+- `state` must be one of `present`, `absent`, `latest`; `use_sudo` one of `auto`, `true`, `false`, `yes`, `no`.
+- `upgrade` must be one of `yes`, `safe`, `full`, `dist` (`true` is accepted as the YAML `yes` form).
+- Booleans (`update_cache`, `autoremove`, `purge`, `only_upgrade`, `force_apt_get`, `install_recommends`, `allow_*`, `fail_on_autoremove`) accept true/false/yes/no/on/off/1/0.
+- `cache_valid_time`, `lock_timeout`, `policy_rc_d` must be non-negative integers; `deb` must be an absolute path; package names may not contain whitespace.
+- With `state=present`, at least one of `name`, `deb`, `update_cache`, `upgrade` is required.
+- Unknown parameters are rejected: `Unsupported parameter(s): <k1>, <k2>`.

@@ -4,11 +4,156 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_group.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     test_group: bashmods_grp
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - test_group is defined and test_group | string | length > 0
+          - test_group is string
+          - test_group is match('^[a-z_][a-z0-9_-]*$')
+          - test_group | length <= 32
+        fail_msg: "test_group must be a group name matching ^[a-z_][a-z0-9_-]*$ and at most 32 characters"
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.group — rejects bad state
+      bash.group:
+        name: nonexistent-neg-test
+        state: bogus
+      register: neg_0
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0 is failed
+          - neg_0 is not changed
+          - "'state must be one of:' in neg_0.msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+
+    - name: NEG bash.group — rejects missing name
+      bash.group:
+        state: present
+      register: neg_1
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'name is required' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+
+    - name: NEG bash.group — rejects bad name format
+      bash.group:
+        name: 'bad name'
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — bad name format rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2 is failed
+          - neg_2 is not changed
+          - "'name must be a valid group name' in neg_2.msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+
+    - name: NEG bash.group — rejects non-integer gid
+      bash.group:
+        name: nonexistent-neg-test
+        gid: abc
+      register: neg_3
+      ignore_errors: true
+    - name: NEG ASSERT — non-integer gid rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'gid must be a non-negative integer' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+
+    - name: NEG bash.group — rejects out-of-range gid
+      bash.group:
+        name: nonexistent-neg-test
+        gid: 4294967295
+      register: neg_4
+      ignore_errors: true
+    - name: NEG ASSERT — out-of-range gid rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'gid must be between 0 and 4294967294' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
+
+    - name: NEG bash.group — rejects bad boolean
+      bash.group:
+        name: nonexistent-neg-test
+        system: maybe
+      register: neg_5
+      ignore_errors: true
+    - name: NEG ASSERT — bad boolean rejected
+      ansible.builtin.assert:
+        that:
+          - neg_5 is failed
+          - neg_5 is not changed
+          - "'system must be a boolean' in neg_5.msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+        quiet: true
+
+    - name: NEG bash.group — rejects non_unique without gid
+      bash.group:
+        name: nonexistent-neg-test
+        non_unique: true
+      register: neg_6
+      ignore_errors: true
+    - name: NEG ASSERT — non_unique without gid rejected
+      ansible.builtin.assert:
+        that:
+          - neg_6 is failed
+          - neg_6 is not changed
+          - "'non_unique requires gid' in neg_6.msg"
+        fail_msg: "expected validation failure, got: {{ neg_6 }}"
+        quiet: true
+
+    - name: NEG bash.group — rejects bad use_sudo
+      bash.group:
+        name: nonexistent-neg-test
+        use_sudo: maybe
+      register: neg_7
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_7 is failed
+          - neg_7 is not changed
+          - "'use_sudo must be one of:' in neg_7.msg"
+        fail_msg: "expected validation failure, got: {{ neg_7 }}"
+        quiet: true
+
+    - name: NEG bash.group — rejects unknown parameter
+      bash.group:
+        name: nonexistent-neg-test
+        bogus_param: 1
+      register: neg_8
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_8 is failed
+          - neg_8 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_8.msg"
+        fail_msg: "expected validation failure, got: {{ neg_8 }}"
+        quiet: true
+
     - name: bash.group — create group (run1, expect changed)
       bash.group:
         name: "{{ test_group }}"

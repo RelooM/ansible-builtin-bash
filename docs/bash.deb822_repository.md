@@ -210,3 +210,13 @@ deploy ALL=(root) NOPASSWD: /usr/bin/cp /tmp/* /etc/apt/sources.list.d/*, \
           - main
         signed_by: https://repo.example.com/repo-key.asc
 ```
+
+## Input validation
+
+Arguments are validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true` and exit code 1:
+
+- `name` is required and must match `^[A-Za-z0-9._+-]+$`; `state` one of `present`, `absent`; `use_sudo` one of `auto`, `true`, `false`, `yes`, `no`.
+- With `state=present`: `uris` and `suites` are required; `types` entries must be `deb` or `deb-src`; each URI must look like `scheme://host/path` or be an absolute path; suites, components and architectures may not contain whitespace.
+- `mode` must be octal (`^0?[0-7]{3,4}$`).
+- Booleans (`enabled`, `acquire_*`, and the documented `by_hash`, `check_date`, ...) accept true/false/yes/no/on/off/1/0; `acquire_date_max_future` must be a non-negative integer.
+- Unknown parameters are rejected: `Unsupported parameter(s): <k1>, <k2>`. The un-prefixed spellings in the table above (`by_hash`, `check_date`, `check_valid_until`, `date_max_future`, `pdiffs`, `languages`, `allow_*`, `exclude`, `include`) are accepted and format-checked but not implemented; the code reads the `acquire_*` spellings.

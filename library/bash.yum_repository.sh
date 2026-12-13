@@ -129,6 +129,115 @@ _get() {
   [ -z "$v" ] && printf '%s' "$def" || printf '%s' "$v"
 }
 
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+
+# ---- Validate input (before any host access) ----
+_jesc() {
+  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
+  printf '%s' "$m"
+}
+_fail() {
+  local m="$1"
+  m="${m//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
+  echo "{\"failed\":true,\"msg\":\"$m\"}"
+  exit 1
+}
+
+# Keys the module understands. Only name, description, baseurl, gpgcheck,
+# enabled, state and use_sudo are written to the .repo file; the rest are
+# accepted, not implemented.
+_known_keys=" name repoid state file description baseurl mirrorlist metalink gpgcheck repo_gpgcheck gpgkey sslverify sslcacert sslclientkey sslclientcert exclude includepkgs priority module_hotfixes enabled proxy username password cost timeout async throttle use_sudo "
+_unknown=""
+_seen=()
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do _seen+=("${_a%%=*}"); done
+# Keys given through the legacy ARGS_JSON env var (top-level "key": pairs).
+_jre='"([A-Za-z_][A-Za-z0-9_-]*)"[[:space:]]*:'
+_jrest="${ARGS_JSON:-}"
+while [[ "$_jrest" =~ $_jre ]]; do
+  _seen+=("${BASH_REMATCH[1]}")
+  _jrest="${_jrest#*"${BASH_REMATCH[0]}"}"
+done
+for _k in ${_seen[@]+"${_seen[@]}"}; do
+  case "$_known_keys" in
+    *" $_k "*) ;;
+    *) case ", $_unknown, " in *", $_k, "*) ;; *) _unknown+="${_unknown:+, }$_k" ;; esac ;;
+  esac
+done
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+
+_name="$(_get name "")"
+[ -n "$_name" ] || _fail "name is required"
+_re='^[A-Za-z0-9._:-]+$'
+[[ "$_name" =~ $_re ]] || _fail "name must be a repo id of letters, digits, '.', '_', ':' or '-' without whitespace or '/'; got '$_name'"
+
+_v="$(_get state present)"
+case "$_v" in present|absent) ;; *) _fail "state must be one of: present, absent; got '$_v'" ;; esac
+
+_v="${USE_SUDO:-$(_get use_sudo auto)}"
+case "${_v,,}" in auto|true|false|yes|no|0|1) ;; *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$_v'" ;; esac
+
+for _k in name description baseurl mirrorlist metalink gpgkey exclude includepkgs proxy username password throttle sslcacert sslclientkey sslclientcert file; do
+  _v="$(_get "$_k" "")"
+  case "$_v" in *$'\n'*|*$'\r'*) _fail "$_k must be a single line without newlines" ;; esac
+done
+
+_v="$(_get file "")"
+if [ -n "$_v" ]; then
+  _re='^[A-Za-z0-9._-]+$'
+  [[ "$_v" =~ $_re ]] || _fail "file must be a filename (letters, digits, '.', '_', '-') without path separators or whitespace; got '$_v'"
+fi
+
+for _k in gpgcheck repo_gpgcheck sslverify module_hotfixes enabled async; do
+  _v="$(_get "$_k" "")"
+  if [ -n "$_v" ] && [ "$(_norm_bool "$_v")" = INVALID ]; then
+    _fail "$_k must be a boolean (true/false/yes/no); got '$_v'"
+  fi
+done
+
+for _k in priority cost timeout; do
+  _v="$(_get "$_k" "")"
+  if [ -n "$_v" ]; then
+    _re='^[0-9]+$'
+    [[ "$_v" =~ $_re ]] || _fail "$_k must be a non-negative integer; got '$_v'"
+  fi
+done
+
+_url_re='^(https?|ftp|file)://[^[:space:]]+$'
+for _k in mirrorlist metalink; do
+  _v="$(_get "$_k" "")"
+  if [ -n "$_v" ]; then
+    [[ "$_v" =~ $_url_re ]] || _fail "$_k must be a URL (http, https, ftp or file); got '$_v'"
+  fi
+done
+for _k in baseurl gpgkey; do
+  _v="$(_get "$_k" "")"
+  if [ -n "$_v" ]; then
+    # may be a comma- and/or space-separated list of URLs
+    for _u in ${_v//,/ }; do
+      [[ "$_u" =~ $_url_re ]] || _fail "$_k must be a URL (http, https, ftp or file) or a list of them; got '$_v'"
+    done
+  fi
+done
+
+_v="$(_get proxy "")"
+if [ -n "$_v" ] && [ "$_v" != "_none_" ]; then
+  _re='^[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]]+$'
+  [[ "$_v" =~ $_re ]] || _fail "proxy must be a URL (scheme://host) or _none_; got '$_v'"
+fi
+
+_v="$(_get throttle "")"
+if [ -n "$_v" ]; then
+  _re='^[0-9]+(\.[0-9]+)?[kKmMgG]?$'
+  [[ "$_v" =~ $_re ]] || _fail "throttle must be a number with optional k, M or G suffix (e.g. 1.5M); got '$_v'"
+fi
+
+for _k in sslcacert sslclientkey sslclientcert; do
+  _v="$(_get "$_k" "")"
+  if [ -n "$_v" ] && [[ "$_v" != /* ]]; then
+    _fail "$_k must be an absolute path; got '$_v'"
+  fi
+done
+
 # sudo-aware: honour use_sudo. Default 'auto' escalates via sudo -n when the
 # connecting user is non-root (no Ansible become needed — matches rest of repo).
 case "${USE_SUDO:-$(_get use_sudo auto)}" in
@@ -156,11 +265,6 @@ gpgcheck="$(_get gpgcheck "1")"
 enabled="$(_get enabled "1")"
 state="$(_get state "present")"
 
-if [ -z "$name" ]; then
-  echo "{\"failed\":true,\"msg\":\"name is required\",\"rc\":0,\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
-  exit 1
-fi
-
 repo_file="$REPO_DIR/$name.repo"
 tmp_file="$(mktemp)"
 
@@ -170,9 +274,9 @@ if [ "$state" = "absent" ]; then
       echo "{\"failed\":true,\"msg\":\"cannot remove $repo_file (permission denied)\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
       exit 1
     fi
-    echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"absent\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+    echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"absent\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
   else
-    echo "{\"changed\":false,\"repo\":\"$name\",\"state\":\"absent\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+    echo "{\"changed\":false,\"repo\":\"$name\",\"state\":\"absent\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
   fi
   exit 0
 fi
@@ -188,15 +292,15 @@ fi
 
 if [ -f "$repo_file" ] && diff -q "$tmp_file" "$repo_file" >/dev/null 2>&1; then
   rm -f "$tmp_file"
-  echo "{\"changed\":false,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+  echo "{\"changed\":false,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
 elif [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
   rm -f "$tmp_file"
-  echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+  echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
 else
   if ! ( run mkdir -p "$REPO_DIR" 2>/dev/null && run mv "$tmp_file" "$repo_file" ); then
     rm -f "$tmp_file"
     echo "{\"failed\":true,\"msg\":\"cannot write $repo_file (permission denied)\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
     exit 1
   fi
-  echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+  echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
 fi

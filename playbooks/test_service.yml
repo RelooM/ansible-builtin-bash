@@ -9,13 +9,23 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_service.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     svc_unit: "{{ 'cron' if ansible_os_family == 'Debian' else 'crond' }}"
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - svc_unit is defined and svc_unit is string and svc_unit | string | length > 0
+          - svc_unit | length <= 255
+          - svc_unit is match('^[A-Za-z0-9][A-Za-z0-9_.@:-]*$')
+        fail_msg: "Invalid input: svc_unit must be a non-empty systemd unit name matching ^[A-Za-z0-9][A-Za-z0-9_.@:-]*$ (got '{{ svc_unit | default('undefined') }}'). Nothing was changed."
+        quiet: true
+
     - name: Check service is manageable (systemctl present)
-      ansible.builtin.command: which -s systemctl
+      ansible.builtin.shell: "command -v systemctl >/dev/null 2>&1 || test -x /usr/sbin/systemctl || test -x /sbin/systemctl"
       register: svc_cmd
       changed_when: false
       failed_when: false
@@ -38,6 +48,120 @@
       changed_when: false
       failed_when: false
       when: svc_cmd.rc == 0
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.service — rejects bad state
+      bash.service:
+        name: nonexistent-neg-test
+        state: bogus
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - neg_state is not changed
+          - "'state must be one of:' in neg_state.msg"
+        fail_msg: "expected validation failure, got: {{ neg_state }}"
+        quiet: true
+    - name: NEG bash.service — rejects missing name
+      bash.service:
+        state: started
+      register: neg_noname
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_noname is failed
+          - neg_noname is not changed
+          - "'name is required' in neg_noname.msg"
+        fail_msg: "expected validation failure, got: {{ neg_noname }}"
+        quiet: true
+    - name: NEG bash.service — rejects non-boolean enabled
+      bash.service:
+        name: nonexistent-neg-test
+        enabled: maybe
+      register: neg_bool
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean enabled rejected
+      ansible.builtin.assert:
+        that:
+          - neg_bool is failed
+          - neg_bool is not changed
+          - "'enabled must be a boolean' in neg_bool.msg"
+        fail_msg: "expected validation failure, got: {{ neg_bool }}"
+        quiet: true
+    - name: NEG bash.service — rejects non-boolean daemon_reload
+      bash.service:
+        name: nonexistent-neg-test
+        daemon_reload: maybe
+      register: neg_dr
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean daemon_reload rejected
+      ansible.builtin.assert:
+        that:
+          - neg_dr is failed
+          - neg_dr is not changed
+          - "'daemon_reload must be a boolean' in neg_dr.msg"
+        fail_msg: "expected validation failure, got: {{ neg_dr }}"
+        quiet: true
+    - name: NEG bash.service — rejects no action requested
+      bash.service:
+        name: nonexistent-neg-test
+      register: neg_none
+      ignore_errors: true
+    - name: NEG ASSERT — no action requested rejected
+      ansible.builtin.assert:
+        that:
+          - neg_none is failed
+          - neg_none is not changed
+          - "'one of state, enabled, daemon_reload is required' in neg_none.msg"
+        fail_msg: "expected validation failure, got: {{ neg_none }}"
+        quiet: true
+    - name: NEG bash.service — rejects whitespace in name
+      bash.service:
+        name: "bad name"
+        state: started
+      register: neg_space
+      ignore_errors: true
+    - name: NEG ASSERT — whitespace in name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_space is failed
+          - neg_space is not changed
+          - "'name must be a unit name without whitespace' in neg_space.msg"
+        fail_msg: "expected validation failure, got: {{ neg_space }}"
+        quiet: true
+    - name: NEG bash.service — rejects bad use_sudo
+      bash.service:
+        name: nonexistent-neg-test
+        state: started
+        use_sudo: bogus
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+    - name: NEG bash.service — rejects unknown parameter
+      bash.service:
+        name: nonexistent-neg-test
+        state: started
+        bogus_param: 1
+      register: neg_unk
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unk is failed
+          - neg_unk is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unk.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unk }}"
+        quiet: true
 
     - name: bash.service — start + enable {{ svc_unit }} (run1)
       bash.service:

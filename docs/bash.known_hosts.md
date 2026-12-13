@@ -90,6 +90,15 @@ deploy ALL=(root) NOPASSWD: /bin/mv /home/deploy/.ssh/known_hosts*
     - name: Add build server to known_hosts
       bash.known_hosts:
         name: build.internal.example.com
-        key: "{{ lookup('pipe', 'ssh-keyscan build.internal.example.com') }}"
+        key: "{{ lookup('pipe', 'ssh-keyscan -t ed25519 build.internal.example.com 2>/dev/null') }}"
         state: present
 ```
+
+## Input validation
+
+Arguments are validated before any host access. A bad value fails fast with `{"failed": true, "msg": ...}` and exit code 1:
+
+- `name` is required and may not contain whitespace; `key` is required when `state=present` and must be a single-line `<type> <base64> [comment]` OpenSSH public key (`<type>` starting with `ssh-`, `ecdsa-sha2-` or `sk-`; base64 of at least 16 characters). A leading `<name> ` token (as printed by `ssh-keyscan`) is stripped. Use `-t <type>` with `ssh-keyscan` so only one line is returned.
+- `state` must be `present` or `absent`; `hash_host` a boolean; `use_sudo` one of `auto`, `true`, `false`, `yes`, `no`.
+- `path` must be absolute or start with `~/` (expanded to `$HOME`).
+- Unknown parameters (key=value args or `ARGS_JSON` keys) are rejected: `Unsupported parameter(s): <k1>, <k2>`.

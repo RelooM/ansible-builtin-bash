@@ -156,9 +156,9 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
-  s="${s//$'\\n'/\\n}"
-  s="${s//$'\\r'/\\r}"
-  s="${s//$'\\t'/\\t}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
 
@@ -235,24 +235,43 @@ run_cmd() {
 }
 
 # ---- Argument parsing ----
-PARSE_ERROR=""
+_unknown=""
 while [ $# -gt 0 ]; do
   case "$1" in
     state=*) state="${1#*=}" ;;
     policy=*) policy="${1#*=}" ;;
     configfile=*) configfile="${1#*=}" ;;
     use_sudo=*) use_sudo="${1#*=}" ;;
-    *) PARSE_ERROR="${PARSE_ERROR}Unknown parameter: ${1%%=*}; " ;;
+    booleans=*) ;; # accepted, not implemented (documented in docs/bash.selinux.md)
+    *) _unknown+="${_unknown:+, }${1%%=*}" ;;
   esac
   shift
 done
 
-[ -n "$state" ] || { FAILED=true; MSG="Missing required argument: state"; emit_result; }
-[ -z "$PARSE_ERROR" ] || { FAILED=true; MSG="$PARSE_ERROR"; emit_result; }
+# ---- Validate input (before any host access) ----
+[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
 
+[ -n "$state" ] || { FAILED=true; MSG="state is required"; emit_result; }
 case "$state" in
   enforcing|permissive|disabled) ;;
-  *) FAILED=true; MSG="Invalid state: $state. Choices: enforcing, permissive, disabled"; emit_result ;;
+  *) FAILED=true; MSG="state must be one of: enforcing, permissive, disabled; got '$state'"; emit_result ;;
+esac
+case "$policy" in
+  targeted|mls|minimum) ;;
+  *) FAILED=true; MSG="policy must be one of: targeted, mls, minimum; got '$policy'"; emit_result ;;
+esac
+case "$configfile" in
+  /*) ;;
+  *) FAILED=true; MSG="configfile must be an absolute path; got '$configfile'"; emit_result ;;
+esac
+case "$configfile" in
+  *$'\n'*) FAILED=true; MSG="configfile must be a single-line path; got a multi-line value"; emit_result ;;
+esac
+case "${use_sudo,,}" in
+  auto) use_sudo=auto ;;
+  true|yes) use_sudo=true ;;
+  false|no) use_sudo=false ;;
+  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'"; emit_result ;;
 esac
 
 detect_sudo
@@ -278,6 +297,9 @@ if [ "$current_file_state" != "$state" ] || [ "$current_file_policy" != "$policy
 fi
 
 # 2. Handle runtime state (cannot set to 'disabled' at runtime if not already)
+# sbin tools are not on non-root PATH on Debian/RHEL; append fallbacks (lowest priority).
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+
 if command_exists getenforce; then
     current_runtime_state=$(getenforce | tr '[:upper:]' '[:lower:]')
     

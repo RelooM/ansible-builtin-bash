@@ -166,3 +166,13 @@ The `debconf-set-selections` call writes directly to the debconf database but do
 ```
 
 `dpkg-reconfigure` reads the debconf values that `bash.debconf:` set, so the reconfiguration completes without prompts.
+
+## Input validation
+
+Parameters are validated before any host access. Any failure returns `failed: true` with a `msg` and exit code 1.
+
+- Unknown parameters: `Unsupported parameter(s): <names>` (`state` is accepted for compatibility but ignored)
+- `name` (alias `package`) and `question` are required; `question` must not contain whitespace
+- `vtype` must be one of `string, boolean, select, multiselect, password, text, note, title, error, seen`
+- With `vtype=boolean`, a non-empty `value` must be a boolean (`true/false/yes/no/on/off/1/0`)
+- `unseen` must be a boolean; `use_sudo` one of `auto, true, false, yes, no`

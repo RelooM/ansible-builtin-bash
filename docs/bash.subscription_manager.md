@@ -183,3 +183,14 @@ deploy ALL=(root) NOPASSWD: /usr/bin/subscription-manager *
 | `present` + `force_register` + already registered | Unregister first, then re-register with specified options |
 | `absent` + registered | Unregister system from RHSM |
 | `absent` + not registered | No-op |
+
+## Input validation
+
+Inputs are validated before the module touches the host (no sudo, no `subscription-manager`). A failure returns `failed: true` with a message and exit code 1 (failures now exit with rc 1; Ansible still keys off `failed`):
+
+- Unknown parameters: `Unsupported parameter(s): <names>`.
+- `state` must be `present` or `absent`; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
+- `auto_attach`, `force_register`, `server_insecure` must be booleans (`true/false/yes/no`; as before, only `1`, `yes`, `true`, `True`, `TRUE` mean true, so e.g. `on` is false).
+- With `state=present`: `activationkey` requires `org_id` (`activationkey requires org_id`; checked up front with `force_register=true`, otherwise after the registered check like the credentials). `username`/`password` (or `activationkey`) are only enforced when a registration actually happens, so an already-registered host can still reconcile `release`/`repos` without credentials: with `force_register=true` they are checked up front, otherwise after the registered check (`username and password are required unless activationkey is supplied.`). `state=absent` needs no credentials.
+- `release` must be alphanumeric/dots (e.g. `9`, `9.2`, `7Server`); `server_hostname` must be a valid RFC 1123 hostname with an optional `:port` (1-65535).
+- `pool` and `repos` are comma-separated lists whose items contain no whitespace; no value may contain a newline.

@@ -141,6 +141,7 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
@@ -188,6 +189,7 @@ emit_result() {
   out+="}}"
   out+="}"
   printf '%s\n' "$out"
+  [ "$FAILED" = true ] && exit 1
   exit 0
 }
 
@@ -203,9 +205,32 @@ for arg in "$@"; do
   esac
 done
 
-if [[ -z "$TZ" ]]; then
-  FAILED=true; MSG="name (timezone) is required"; emit_result
+# ---- Validate input (before any host access) ----
+_bad() { FAILED=true; MSG="$1"; emit_result; }
+
+_unknown=""
+for _a in "$@"; do
+  case "$_a" in
+    *=*) ;;
+    *) _unknown+="${_unknown:+, }$_a"; continue ;;
+  esac
+  case "${_a%%=*}" in
+    name|timezone|use_sudo|_ansible_*) ;;
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+[ -n "$_unknown" ] && _bad "Unsupported parameter(s): $_unknown"
+
+[[ -z "$TZ" ]] && _bad "name is required"
+if ! [[ "$TZ" =~ ^[A-Za-z0-9_+./-]+$ ]] || [[ "/$TZ/" == *"/../"* ]]; then
+  _bad "name must be a timezone name such as UTC or Europe/Berlin (letters, digits, _ + . / -; no '..'); got '$TZ'"
 fi
+case "${USE_SUDO,,}" in
+  auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
+  yes) USE_SUDO=true ;;
+  no) USE_SUDO=false ;;
+  *) _bad "use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'" ;;
+esac
 
 if ! command_exists timedatectl; then
   FAILED=true; MSG="timedatectl not found; is this a systemd host?"; emit_result

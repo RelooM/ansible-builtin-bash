@@ -857,6 +857,77 @@ for arg in "$@"; do
   esac
 done
 
+# ---- Validate input (before any host access) ----
+_bad() { FAILED=true; MSG="$1"; emit_result; }
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+
+# Unknown parameters fail (allow-list = every key the parser handles).
+_unknown=""
+for _a in "$@"; do
+  case "$_a" in
+    *=*) ;;
+    *) _unknown+="${_unknown:+, }$_a"; continue ;;
+  esac
+  case "${_a%%=*}" in
+    name|pkg|state|enablerepo|disablerepo|autoremove|update_cache|expire-cache|update_only) ;;
+    allow_downgrade|allowerasing|nobest|exclude|disable_gpg_check|skip_broken|installroot) ;;
+    download_only|cacheonly|bugfix|security|conf_file|validate_certs|sslverify|releasever) ;;
+    install_weak_deps|download_dir|disable_excludes|disable_plugin|enable_plugin) ;;
+    lock_timeout|list|use_backend|use_sudo|_ansible_*) ;;
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+[ -n "$_unknown" ] && _bad "Unsupported parameter(s): $_unknown"
+
+# Booleans: validate non-empty values, normalize to true/false.
+for _a in "$@"; do
+  _k="${_a%%=*}"; _v="${_a#*=}"
+  case "$_k" in
+    autoremove|update_cache|expire-cache|update_only|allow_downgrade|allowerasing|nobest) ;;
+    disable_gpg_check|skip_broken|download_only|cacheonly|bugfix|security) ;;
+    validate_certs|sslverify|install_weak_deps) ;;
+    *) continue ;;
+  esac
+  [ -z "$_v" ] && continue
+  _n="$(_norm_bool "$_v")"
+  [ "$_n" = INVALID ] && _bad "$_k must be a boolean (true/false/yes/no); got '$_v'"
+  [ "$_k" = expire-cache ] && _k=update_cache
+  printf -v "$_k" '%s' "$_n"
+  if [ "$_k" = validate_certs ] && [ "$_n" = false ]; then disable_gpg_check=true; fi
+done
+
+case "$state" in
+  present|installed|latest|absent|removed) ;;
+  *) _bad "state must be one of: absent, present, installed, removed, latest; got '$state'" ;;
+esac
+case "$use_backend" in
+  auto|dnf|dnf4|dnf5|yum|yum4) ;;  # yum/yum4 fall back to auto-detection
+  *) _bad "use_backend must be one of: auto, dnf, dnf4, dnf5, yum, yum4; got '$use_backend'" ;;
+esac
+case "${use_sudo,,}" in
+  auto|true|false) use_sudo="${use_sudo,,}" ;;
+  yes) use_sudo=true ;;
+  no) use_sudo=false ;;
+  *) _bad "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
+if [ -z "$lock_timeout" ]; then lock_timeout=30; fi
+[[ "$lock_timeout" =~ ^[0-9]+$ ]] || _bad "lock_timeout must be a non-negative integer; got '$lock_timeout'"
+lock_timeout=$((10#$lock_timeout))
+for _p in conf_file installroot download_dir; do
+  _v="${!_p}"
+  if [ -n "$_v" ] && [[ "$_v" != /* ]]; then _bad "$_p must be an absolute path; got '$_v'"; fi
+done
+# update_only is ignored unless state=latest (as before); bugfix/security filter
+# both install and update, so only a removal makes them meaningless.
+for _p in bugfix security; do
+  case "$state" in
+    absent|removed) [ "${!_p}" != true ] || _bad "$_p requires state=present or latest; got state='$state'" ;;
+  esac
+done
+if [ ${#names[@]} -eq 0 ] && [ -z "$list_mode" ] && [ "$autoremove" != true ]; then
+  _bad "one of name, list, autoremove is required"
+fi
+
 # ---- Detect dnf binary and sudo prefix ----
 detect_backend_and_sudo
 
@@ -865,16 +936,6 @@ if [ -n "$list_mode" ]; then
   handle_list "$list_mode"
   # handle_list calls emit_result — never returns
 fi
-
-# ---- Validate state ----
-case "$state" in
-  present|installed|latest|absent|removed) ;;
-  *)
-    FAILED=true
-    MSG="Invalid state '$state'. Valid values: absent, present, installed, removed, latest"
-    emit_result
-    ;;
-esac
 
 # ---- Normalize state aliases ----
 case "$state" in
@@ -895,13 +956,6 @@ if [ ${#names[@]} -eq 0 ] && [ "$autoremove" = true ]; then
     MSG="Autoremove failed (exit code $rc)"
     emit_result
   fi
-fi
-
-# ---- Require name for non-autoremove operations ----
-if [ ${#names[@]} -eq 0 ]; then
-  FAILED=true
-  MSG="No package name specified. Use 'name' parameter with a package name, or 'autoremove=true'."
-  emit_result
 fi
 
 # ---- Resolve "state=latest" with update_only ----

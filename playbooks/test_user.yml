@@ -5,11 +5,201 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_user.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     test_user: bashmods_usr
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - test_user is defined and test_user is string and test_user | length > 0
+          - test_user | length <= 32
+          - test_user is match('^[a-z_][a-z0-9_-]*$')
+          - test_user != 'root'
+        fail_msg: "Invalid input: test_user must be a non-root user name of at most 32 chars matching ^[a-z_][a-z0-9_-]*$ (got '{{ test_user | default('undefined') }}'). Nothing was changed."
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.user — rejects bad state
+      bash.user:
+        name: nonexistent-neg-test
+        state: bogus
+      register: neg_0
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0 is failed
+          - neg_0 is not changed
+          - "'state must be one of:' in neg_0.msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects missing name
+      bash.user:
+        state: present
+      register: neg_1
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'name is required' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects bad name format
+      bash.user:
+        name: 'bad name'
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — bad name format rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2 is failed
+          - neg_2 is not changed
+          - "'name must be a valid user name' in neg_2.msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects non-integer uid
+      bash.user:
+        name: nonexistent-neg-test
+        uid: abc
+      register: neg_3
+      ignore_errors: true
+    - name: NEG ASSERT — non-integer uid rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'uid must be a non-negative integer' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects out-of-range uid
+      bash.user:
+        name: nonexistent-neg-test
+        uid: 4294967295
+      register: neg_4
+      ignore_errors: true
+    - name: NEG ASSERT — out-of-range uid rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'uid must be between 0 and 4294967294' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects bad boolean
+      bash.user:
+        name: nonexistent-neg-test
+        create_home: maybe
+      register: neg_5
+      ignore_errors: true
+    - name: NEG ASSERT — bad boolean rejected
+      ansible.builtin.assert:
+        that:
+          - neg_5 is failed
+          - neg_5 is not changed
+          - "'create_home must be a boolean' in neg_5.msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects non_unique without uid
+      bash.user:
+        name: nonexistent-neg-test
+        non_unique: true
+      register: neg_6
+      ignore_errors: true
+    - name: NEG ASSERT — non_unique without uid rejected
+      ansible.builtin.assert:
+        that:
+          - neg_6 is failed
+          - neg_6 is not changed
+          - "'non_unique requires uid' in neg_6.msg"
+        fail_msg: "expected validation failure, got: {{ neg_6 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects inverted uid_range
+      bash.user:
+        name: nonexistent-neg-test
+        uid_range: '999-100'
+      register: neg_7
+      ignore_errors: true
+    - name: NEG ASSERT — inverted uid_range rejected
+      ansible.builtin.assert:
+        that:
+          - neg_7 is failed
+          - neg_7 is not changed
+          - "'uid_range must be N-M with min <= max' in neg_7.msg"
+        fail_msg: "expected validation failure, got: {{ neg_7 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects relative home
+      bash.user:
+        name: nonexistent-neg-test
+        home: relative/dir
+      register: neg_8
+      ignore_errors: true
+    - name: NEG ASSERT — relative home rejected
+      ansible.builtin.assert:
+        that:
+          - neg_8 is failed
+          - neg_8 is not changed
+          - "'home must be an absolute path' in neg_8.msg"
+        fail_msg: "expected validation failure, got: {{ neg_8 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects comment with colon
+      bash.user:
+        name: nonexistent-neg-test
+        comment: 'a:b'
+      register: neg_9
+      ignore_errors: true
+    - name: NEG ASSERT — comment with colon rejected
+      ansible.builtin.assert:
+        that:
+          - neg_9 is failed
+          - neg_9 is not changed
+          - "'comment must be a single line' in neg_9.msg"
+        fail_msg: "expected validation failure, got: {{ neg_9 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects bad use_sudo
+      bash.user:
+        name: nonexistent-neg-test
+        use_sudo: maybe
+      register: neg_10
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_10 is failed
+          - neg_10 is not changed
+          - "'use_sudo must be one of:' in neg_10.msg"
+        fail_msg: "expected validation failure, got: {{ neg_10 }}"
+        quiet: true
+
+    - name: NEG bash.user — rejects unknown parameter
+      bash.user:
+        name: nonexistent-neg-test
+        bogus_param: 1
+      register: neg_11
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_11 is failed
+          - neg_11 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_11.msg"
+        fail_msg: "expected validation failure, got: {{ neg_11 }}"
+        quiet: true
+
     - name: Generate throwaway password hash
       ansible.builtin.set_fact:
         test_pwhash: "{{ lookup('ansible.builtin.password', '/dev/null', encrypt='sha512_crypt') }}"

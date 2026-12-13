@@ -160,8 +160,11 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
+# Emit true/false as JSON literals; anything else (e.g. an invalid bool) as a quoted string.
+jq_bool() { case "$1" in true|false) printf '%s' "$1" ;; *) jq_safe "$1" ;; esac; }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
 # Detect sudo prefix from use_sudo + EUID. Uses passwordless sudo (-n) to avoid
@@ -200,13 +203,16 @@ emit_result() {
   out+="\"key\": $(jq_safe "$KEY_URL")"
   out+=",\"state\": $(jq_safe "$STATE")"
   out+=",\"key_id\": $(jq_safe "$KEY_ID")"
-  out+=",\"validate_certs\": $VALIDATE_CERTS"
+  out+=",\"validate_certs\": $(jq_bool "$VALIDATE_CERTS")"
   out+=",\"use_sudo\": $(jq_safe "$USE_SUDO")"
   out+="}}"
   out+="}"
   printf '%s\n' "$out"
+  [ "$FAILED" = true ] && exit 1
   exit 0
 }
+
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
 # ---- Parse arguments (positional key=value) ----
 for arg in "$@"; do
@@ -218,19 +224,60 @@ for arg in "$@"; do
     key)  KEY_URL="$val" ;;
     state) STATE="$val" ;;
     key_id) KEY_ID="$val" ;;
-    validate_certs)
-      case "$val" in 1|yes|true|True|TRUE) VALIDATE_CERTS=true ;; *) VALIDATE_CERTS=false ;; esac ;;
+    validate_certs) VALIDATE_CERTS="$val" ;;
     use_sudo) USE_SUDO="$val" ;;
   esac
 done
 
-detect_sudo
+# ---- Validate input (before any host access) ----
+_unknown=""
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  case "${_a%%=*}" in
+    key|state|key_id|validate_certs|use_sudo) ;;
+    *) case ", $_unknown, " in *", ${_a%%=*}, "*) ;; *) _unknown+="${_unknown:+, }${_a%%=*}" ;; esac ;;
+  esac
+done
+[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
 
-# ---- Validate ----
 case "$STATE" in
   present|absent) ;;
-  *) FAILED=true; MSG="Invalid state '$STATE' (expected present|absent)."; emit_result ;;
+  *) FAILED=true; MSG="state must be one of: present, absent; got '$STATE'"; emit_result ;;
 esac
+
+case "${USE_SUDO,,}" in
+  auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
+  yes) USE_SUDO=true ;;
+  no) USE_SUDO=false ;;
+  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'"; emit_result ;;
+esac
+
+_v="$VALIDATE_CERTS"; [ -n "$_v" ] || _v=true
+_n=$(_norm_bool "$_v")
+[ "$_n" != INVALID ] || { FAILED=true; MSG="validate_certs must be a boolean (true/false/yes/no); got '$_v'"; emit_result; }
+VALIDATE_CERTS="$_n"
+
+case "$KEY_URL" in *$'\n'*) FAILED=true; MSG="key must be a single line without newlines"; emit_result ;; esac
+case "$KEY_ID" in *$'\n'*) FAILED=true; MSG="key_id must be a single line without newlines"; emit_result ;; esac
+
+if [ "$STATE" = present ]; then
+  [ -n "$KEY_URL" ] || { FAILED=true; MSG="key is required when state=present"; emit_result; }
+  case "$KEY_URL" in
+    http://?*|https://?*|file://?*|/*) ;;
+    *) FAILED=true; MSG="key must be an http(s):// or file:// URL or an absolute path; got '$KEY_URL'"; emit_result ;;
+  esac
+else
+  if [ -z "$KEY_ID" ] && [ -z "$KEY_URL" ]; then
+    FAILED=true; MSG="one of key_id, key is required when state=absent"; emit_result
+  fi
+fi
+
+if [ -n "$KEY_ID" ]; then
+  _kid="${KEY_ID//[[:space:]]/}" # whitespace inside a fingerprint is tolerated (norm_keyid strips it)
+  _re='^(0x)?[0-9A-Fa-f]{8,40}$'
+  [[ "$_kid" =~ $_re ]] || { FAILED=true; MSG="key_id must be 8 to 40 hex digits, optionally prefixed with 0x; got '$KEY_ID'"; emit_result; }
+fi
+
+detect_sudo
 
 if ! command_exists rpm; then
   FAILED=true; MSG="The 'rpm' command is required but not found on this system."; emit_result
@@ -255,10 +302,6 @@ key_pkgname() {
 # State: present
 # =====================================================================
 if [ "$STATE" = "present" ]; then
-  if [ -z "$KEY_URL" ]; then
-    FAILED=true; MSG="Parameter 'key' is required when state=present."; emit_result
-  fi
-
   # Determine the key id we are about to import (when key_id given, trust it;
   # otherwise we discover it after import via rpm -qi of the new package).
   if [ -n "$KEY_ID" ]; then
@@ -347,10 +390,6 @@ fi
 # =====================================================================
 # State: absent
 # =====================================================================
-if [ -z "$KEY_ID" ] && [ -z "$KEY_URL" ]; then
-  FAILED=true; MSG="Either 'key_id' or 'key' is required when state=absent."; emit_result
-fi
-
 remove_id=""
 if [ -n "$KEY_ID" ]; then
   remove_id="$(norm_keyid "$KEY_ID")"

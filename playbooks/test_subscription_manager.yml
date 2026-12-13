@@ -11,7 +11,7 @@
   gather_facts: true
   tasks:
     - name: Check subscription-manager availability
-      ansible.builtin.command: which -s subscription-manager
+      ansible.builtin.shell: "command -v subscription-manager >/dev/null 2>&1 || test -x /usr/sbin/subscription-manager || test -x /sbin/subscription-manager"
       register: subs_cmd
       changed_when: false
       failed_when: false
@@ -20,6 +20,151 @@
       ansible.builtin.debug:
         msg: "subscription-manager not installed — skipping bash.subscription_manager tests"
       when: subs_cmd.rc != 0
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.subscription_manager — rejects bad state
+      bash.subscription_manager:
+        state: "bogus"
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - neg_state is not changed
+          - "'state must be one of:' in neg_state.msg"
+        fail_msg: "expected validation failure, got: {{ neg_state }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — rejects missing username when force_register=true
+      bash.subscription_manager:
+        state: "present"
+        force_register: true
+        password: "x"
+      register: neg_user
+      ignore_errors: true
+    - name: NEG ASSERT — missing username rejected
+      ansible.builtin.assert:
+        that:
+          - neg_user is failed
+          - neg_user is not changed
+          - "'username is required when force_register=true' in neg_user.msg"
+        fail_msg: "expected validation failure, got: {{ neg_user }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — rejects activationkey without org_id (force_register)
+      bash.subscription_manager:
+        state: "present"
+        activationkey: "nonexistent-neg-test"
+        force_register: true
+      register: neg_org
+      ignore_errors: true
+    - name: NEG ASSERT — activationkey without org_id rejected
+      ansible.builtin.assert:
+        that:
+          - neg_org is failed
+          - neg_org is not changed
+          - "'activationkey requires org_id' in neg_org.msg"
+        fail_msg: "expected validation failure, got: {{ neg_org }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — rejects non-boolean auto_attach
+      bash.subscription_manager:
+        state: "present"
+        username: "neg"
+        password: "neg"
+        auto_attach: "maybe"
+      register: neg_bool
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean auto_attach rejected
+      ansible.builtin.assert:
+        that:
+          - neg_bool is failed
+          - neg_bool is not changed
+          - "'auto_attach must be a boolean' in neg_bool.msg"
+        fail_msg: "expected validation failure, got: {{ neg_bool }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — rejects bad release
+      bash.subscription_manager:
+        state: "present"
+        username: "neg"
+        password: "neg"
+        release: "9; x"
+      register: neg_rel
+      ignore_errors: true
+    - name: NEG ASSERT — bad release rejected
+      ansible.builtin.assert:
+        that:
+          - neg_rel is failed
+          - neg_rel is not changed
+          - "'release must be' in neg_rel.msg"
+        fail_msg: "expected validation failure, got: {{ neg_rel }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — rejects bad server_hostname
+      bash.subscription_manager:
+        state: "present"
+        username: "neg"
+        password: "neg"
+        server_hostname: "-bad_host"
+      register: neg_host
+      ignore_errors: true
+    - name: NEG ASSERT — bad server_hostname rejected
+      ansible.builtin.assert:
+        that:
+          - neg_host is failed
+          - neg_host is not changed
+          - "'server_hostname must be a valid hostname' in neg_host.msg"
+        fail_msg: "expected validation failure, got: {{ neg_host }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — rejects repos item with whitespace
+      bash.subscription_manager:
+        state: "present"
+        username: "neg"
+        password: "neg"
+        repos: "a b"
+      register: neg_repos
+      ignore_errors: true
+    - name: NEG ASSERT — repos item with whitespace rejected
+      ansible.builtin.assert:
+        that:
+          - neg_repos is failed
+          - neg_repos is not changed
+          - "'repos must be a comma-separated list' in neg_repos.msg"
+        fail_msg: "expected validation failure, got: {{ neg_repos }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — rejects bad use_sudo
+      bash.subscription_manager:
+        state: "absent"
+        use_sudo: "maybe"
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — rejects unknown parameter
+      bash.subscription_manager:
+        state: "absent"
+        bogus_param: 1
+      register: neg_unknown
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unknown is failed
+          - neg_unknown is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+        quiet: true
 
     - name: bash.subscription_manager — state=absent (no-op unregister)
       bash.subscription_manager:

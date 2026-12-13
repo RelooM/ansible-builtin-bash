@@ -6,6 +6,7 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_get_url.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
@@ -15,12 +16,181 @@
       - /tmp/bashmods_get_url_test.txt
       - /tmp/bashmods/get_url_nested.txt
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - moddir is defined and moddir | string | length > 0
+          - moddir is string
+          - moddir is match('^/(var/)?tmp/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
+          - "'..' not in moddir"
+          - test_url is defined and test_url | string | length > 0
+          - test_url is string
+          - test_url is match('^https?://[A-Za-z0-9._~:/?#@!*,%+=&-]+$')
+          - dest_files is defined and dest_files is sequence and dest_files is not string
+          - dest_files | length >= 2
+          - dest_files | map('string') | select('match', '^/[A-Za-z0-9._/-]+$') | list | length == dest_files | length
+          - dest_files | map('string') | select('search', '[.][.]') | list | length == 0
+        fail_msg: "moddir must be an absolute path under /tmp or /var/tmp (^/(var/)?tmp/[A-Za-z0-9._-]+ with no '..'; it is deleted at cleanup); test_url must be an http(s):// URL without spaces, quotes, backslashes or ;|$` characters; dest_files must be a list of at least 2 absolute paths matching ^/[A-Za-z0-9._/-]+$ without '..'"
+        quiet: true
+
     - name: Ship library/ to target
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../library/"
         dest: "{{ moddir }}/"
         mode: "0755"
       become: false
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.get_url — rejects non-http url
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "gopher://example.com/x", "dest": "/tmp/bashmods_neg_nonexistent.txt", "use_sudo": "false"}'
+      register: neg_url
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — non-http url rejected
+      ansible.builtin.assert:
+        that:
+          - neg_url.rc == 1
+          - (neg_url.stdout | from_json).failed
+          - "'url must be an http(s), ftp or file URL' in (neg_url.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_url.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects missing url
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"dest": "/tmp/bashmods_neg_nonexistent.txt", "use_sudo": "false"}'
+      register: neg_nourl
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — missing url rejected
+      ansible.builtin.assert:
+        that:
+          - neg_nourl.rc == 1
+          - (neg_nourl.stdout | from_json).failed
+          - "'url is required' in (neg_nourl.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_nourl.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects missing dest
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "https://example.com/neg", "use_sudo": "false"}'
+      register: neg_nodest
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — missing dest rejected
+      ansible.builtin.assert:
+        that:
+          - neg_nodest.rc == 1
+          - (neg_nodest.stdout | from_json).failed
+          - "'dest is required' in (neg_nodest.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_nodest.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects relative dest
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "https://example.com/neg", "dest": "relative/x.txt", "use_sudo": "false"}'
+      register: neg_reldest
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — relative dest rejected
+      ansible.builtin.assert:
+        that:
+          - neg_reldest.rc == 1
+          - (neg_reldest.stdout | from_json).failed
+          - "'dest must be an absolute' in (neg_reldest.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_reldest.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects bad checksum algo (injection attempt)
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "https://example.com/neg", "dest": "/tmp/bashmods_neg_nonexistent.txt", "checksum": "md5;id:abcd", "use_sudo": "false"}'
+      register: neg_algo
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — bad checksum algo (injection attempt) rejected
+      ansible.builtin.assert:
+        that:
+          - neg_algo.rc == 1
+          - (neg_algo.stdout | from_json).failed
+          - "'checksum must be <algo>:<hex>' in (neg_algo.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_algo.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects wrong checksum length
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "https://example.com/neg", "dest": "/tmp/bashmods_neg_nonexistent.txt", "checksum": "sha256:abc123", "use_sudo": "false"}'
+      register: neg_len
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — wrong checksum length rejected
+      ansible.builtin.assert:
+        that:
+          - neg_len.rc == 1
+          - (neg_len.stdout | from_json).failed
+          - "'64 hex digits for sha256' in (neg_len.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_len.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects bad mode
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "https://example.com/neg", "dest": "/tmp/bashmods_neg_nonexistent.txt", "mode": "rwxr-xr-x", "use_sudo": "false"}'
+      register: neg_mode
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — bad mode rejected
+      ansible.builtin.assert:
+        that:
+          - neg_mode.rc == 1
+          - (neg_mode.stdout | from_json).failed
+          - "'mode must be an octal file mode' in (neg_mode.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_mode.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects relative tmp_dest
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "https://example.com/neg", "dest": "/tmp/bashmods_neg_nonexistent.txt", "tmp_dest": "relative/tmp", "use_sudo": "false"}'
+      register: neg_tmp
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — relative tmp_dest rejected
+      ansible.builtin.assert:
+        that:
+          - neg_tmp.rc == 1
+          - (neg_tmp.stdout | from_json).failed
+          - "'tmp_dest must be an absolute' in (neg_tmp.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_tmp.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects bad use_sudo
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "https://example.com/neg", "dest": "/tmp/bashmods_neg_nonexistent.txt", "use_sudo": "bogus"}'
+      register: neg_sudo
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo.rc == 1
+          - (neg_sudo.stdout | from_json).failed
+          - "'use_sudo must be one of:' in (neg_sudo.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo.stdout }}"
+        quiet: true
+    - name: NEG bash.get_url — rejects unknown parameter
+      ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"
+      environment:
+        ARGS_JSON: '{"url": "https://example.com/neg", "dest": "/tmp/bashmods_neg_nonexistent.txt", "bogus_param": "1", "use_sudo": "false"}'
+      register: neg_unk
+      changed_when: false
+      failed_when: false
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unk.rc == 1
+          - (neg_unk.stdout | from_json).failed
+          - "'Unsupported parameter(s): bogus_param' in (neg_unk.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_unk.stdout }}"
+        quiet: true
 
     - name: bash.get_url — download to file1 (run1, expect changed)
       ansible.builtin.command: "{{ moddir }}/bash.get_url.sh"

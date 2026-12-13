@@ -183,3 +183,12 @@ ansible ALL=(ALL) NOPASSWD: /usr/bin/dpkg, /usr/bin/dpkg-deb
 - In deb file mode with `state=absent`, the `name` parameter is required if the package name cannot be extracted from the `.deb` file.
 - Selection state `purge` marks the package for complete removal including configuration files.
 - The module is fully idempotent — repeated runs with the same parameters produce `changed=false` when the target state matches.
+
+## Input validation
+
+Arguments are validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true` and exit code 1:
+
+- `selection` must be one of `install`, `hold`, `deinstall`, `purge`; `state` one of `present`, `absent`; `use_sudo` one of `auto`, `true`, `false`, `yes`, `no`.
+- `name` and `selection` are required unless `deb` is given; `deb` and `selection` are mutually exclusive; `deb` must be an absolute path; `name` may not contain whitespace.
+- Every `force` item must be one of the listed `force-*` options.
+- Unknown parameters are rejected: `Unsupported parameter(s): <k1>, <k2>`.

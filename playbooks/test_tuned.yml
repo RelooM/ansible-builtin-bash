@@ -6,14 +6,26 @@
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_tuned.yml --module-path library --limit redhat
 # Skipped automatically when tuned-adm is absent.
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: redhat
   gather_facts: true
   vars:
     probe_profile: powersave   # guaranteed distinct from balanced on most images
     test_profile: balanced
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - probe_profile is defined and probe_profile is string and probe_profile | length > 0
+          - probe_profile is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - test_profile is defined and test_profile is string and test_profile | length > 0
+          - test_profile is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - probe_profile != test_profile
+        fail_msg: "Invalid input: probe_profile and test_profile must be tuned profile names matching ^[A-Za-z0-9][A-Za-z0-9_.-]*$ and must differ (got probe_profile='{{ probe_profile | default('undefined') }}', test_profile='{{ test_profile | default('undefined') }}'). Nothing was changed."
+        quiet: true
+
     - name: Check tuned-adm availability
-      ansible.builtin.command: which -s tuned-adm
+      ansible.builtin.shell: "command -v tuned-adm >/dev/null 2>&1 || test -x /usr/sbin/tuned-adm || test -x /sbin/tuned-adm"
       register: tuned_cmd
       changed_when: false
       failed_when: false
@@ -33,6 +45,81 @@
       ansible.builtin.debug:
         msg: "tuned not installed on this host — skipping bash.tuned tests"
       when: tuned_cmd.rc != 0
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.tuned — rejects bad state
+      bash.tuned:
+        name: nonexistent-neg-test
+        state: bogus
+      register: neg_0
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0 is failed
+          - neg_0 is not changed
+          - "'state must be one of:' in neg_0.msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+
+    - name: NEG bash.tuned — rejects missing name with state=present
+      bash.tuned:
+        state: present
+      register: neg_1
+      ignore_errors: true
+    - name: NEG ASSERT — missing name with state=present rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'name is required when state=present' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+
+    - name: NEG bash.tuned — rejects bad name format
+      bash.tuned:
+        name: 'bad name'
+        state: present
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — bad name format rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2 is failed
+          - neg_2 is not changed
+          - "'name must be a tuned profile name' in neg_2.msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+
+    - name: NEG bash.tuned — rejects bad use_sudo
+      bash.tuned:
+        name: nonexistent-neg-test
+        use_sudo: maybe
+      register: neg_3
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'use_sudo must be one of:' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+
+    - name: NEG bash.tuned — rejects unknown parameter
+      bash.tuned:
+        name: nonexistent-neg-test
+        bogus_param: 1
+      register: neg_4
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
 
     - name: bash.tuned — pre-switch to {{ probe_profile }} (ensure test is a change)
       bash.tuned:

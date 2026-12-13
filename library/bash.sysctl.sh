@@ -123,10 +123,13 @@ ANSIBLE_ARGS=("$@")
 #   reload       (true|false)     run `sysctl -p <file>` after change (default false)
 set -uo pipefail
 
+use_sudo="auto"
 run() {
   # Check mode: every run call changes the system, so skip it.
   if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then return 0; fi
-  if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi
+  if [[ "$use_sudo" == "false" ]]; then "$@"
+  elif [[ "$use_sudo" == "true" ]]; then sudo "$@"
+  elif [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi
 }
 
 # Canonical positional arg parser (matches all other bash.* modules): name=val ...
@@ -136,6 +139,7 @@ state="present"
 sysctl_set="true"
 sysctl_file="/etc/sysctl.d/99-ansible.conf"
 reload="false"
+ignoreerrors="false"   # accepted, not implemented
 for arg in "$@"; do
   case "$arg" in
     name=*)        name="${arg#name=}" ;;
@@ -144,15 +148,63 @@ for arg in "$@"; do
     sysctl_set=*)  sysctl_set="${arg#sysctl_set=}" ;;
     sysctl_file=*) sysctl_file="${arg#sysctl_file=}" ;;
     reload=*)      reload="${arg#reload=}" ;;
+    ignoreerrors=*) ignoreerrors="${arg#ignoreerrors=}" ;;
+    use_sudo=*)    use_sudo="${arg#use_sudo=}" ;;
   esac
 done
 
-if [[ -z "$name" ]]; then
-  printf '{"failed":true,"msg":"name is required"}'; exit 1
-fi
+# ---- Validate input (before any host access) ----
+_jesc() {
+  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
+  printf '%s' "$m"
+}
+_fail() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  printf '{"failed":true,"msg":"%s"}' "$s"; exit 1
+}
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+_unknown=""
+for _a in "$@"; do
+  case "${_a%%=*}" in
+    name|value|state|sysctl_set|sysctl_file|reload|ignoreerrors|use_sudo) ;;
+    key) ;; # accepted, not implemented (documented alias of name)
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+[[ -n "$_unknown" ]] && _fail "Unsupported parameter(s): $_unknown"
+
+[[ -z "$name" ]] && _fail "name is required"
+_re_key='^[A-Za-z0-9_]+([./-][A-Za-z0-9_-]+)*$'
+[[ "$name" =~ $_re_key ]] || _fail "name must be a sysctl key like net.ipv4.ip_forward; got '$name'"
+case "$state" in
+  present|absent) ;;
+  *) _fail "state must be one of: present, absent; got '$state'" ;;
+esac
 if [[ "$state" == "present" && -z "$value" ]]; then
-  printf '{"failed":true,"msg":"value is required when state=present"}'; exit 1
+  _fail "value is required when state=present"
 fi
+[[ "$value" == *$'\n'* ]] && _fail "value must be a single line without newlines; got a multi-line value"
+for _p in sysctl_set reload ignoreerrors; do
+  if [[ -n "${!_p}" ]]; then
+    _b="$(_norm_bool "${!_p}")"
+    [[ "$_b" == INVALID ]] && _fail "$_p must be a boolean (true/false/yes/no); got '${!_p}'"
+    printf -v "$_p" '%s' "$_b"
+  fi
+done
+if [[ -n "$sysctl_file" && "$sysctl_file" != /* ]]; then
+  _fail "sysctl_file must be an absolute path; got '$sysctl_file'"
+fi
+[[ "$sysctl_file" == *$'\n'* ]] && _fail "sysctl_file must be a single-line path; got a multi-line value"
+case "${use_sudo,,}" in
+  auto) use_sudo=auto ;;
+  true|yes) use_sudo=true ;;
+  false|no) use_sudo=false ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
+
+# sbin tools are not on non-root PATH on Debian/RHEL; append fallbacks (lowest priority).
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
 changed=false
 
@@ -211,5 +263,5 @@ if [[ "$reload" == "true" ]]; then
 fi
 
 printf '{"changed":%s,"name":"%s","value":"%s","state":"%s","sysctl_set":"%s","invocation":{"args":{"name":"%s","value":"%s","state":"%s","sysctl_set":"%s","sysctl_file":"%s","reload":"%s"}}}' \
-  "$changed" "$name" "$value" "$state" "$sysctl_set" \
-  "$name" "$value" "$state" "$sysctl_set" "$sysctl_file" "$reload"
+  "$changed" "$name" "$(_jesc "$value")" "$state" "$sysctl_set" \
+  "$name" "$(_jesc "$value")" "$state" "$sysctl_set" "$(_jesc "$sysctl_file")" "$reload"

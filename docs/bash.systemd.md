@@ -246,3 +246,14 @@ The module checks current unit state before acting to avoid unnecessary changes.
 - `restart` and `reload` always execute and report `changed=true` — this mirrors Ansible's convention for explicit actions. If you need idempotent restart behavior, use `state: started` instead.
 - `state` and `enabled` can be combined — they are checked and executed independently (e.g., `state: started` + `enabled: true` will start the service if not running AND enable it if not enabled).
 - `daemon_reload` always runs first (before any unit operations) when `true`, and is reported as a separate change.
+
+## Input validation
+
+Checked before any host access (no sudo, no `systemctl`); failures exit 1 with `failed: true`.
+
+- Unknown parameters are rejected: `Unsupported parameter(s): <keys>`.
+- `state` must be one of the eight listed values; `scope` one of `system`, `user`.
+- `enabled`, `daemon_reload`, `masked`, `no_block`, `force` must be booleans (`true/false/yes/no`).
+- `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
+- `name` is required (except with `daemon_reload: true`) and must not contain whitespace.
+- At least one of `state`, `enabled`, `masked`, `daemon_reload` is required.

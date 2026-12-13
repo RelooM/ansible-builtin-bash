@@ -184,6 +184,7 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
 
@@ -223,7 +224,7 @@ emit_result() {
   # gid
   if [ -n "$gid" ]; then
     $first || out+=", "; first=false
-    out+="\"gid\": $gid"
+    if [[ "$gid" =~ ^[0-9]+$ ]]; then out+="\"gid\": $gid"; else out+="\"gid\": $(jq_safe "$gid")"; fi
   fi
   # system
   $first || out+=", "; first=false
@@ -367,11 +368,6 @@ get_id_ranges() {
   done < /etc/login.defs
 }
 
-# Get ID ranges (if file exists)
-if [ -f /etc/login.defs ]; then
-  get_id_ranges
-fi
-
 # ---- Helper: check if a gid is in system range ----
 is_system_gid() {
   local gid="$1"
@@ -379,7 +375,6 @@ is_system_gid() {
 }
 
 # ---- Argument parsing ----
-PARSE_ERROR=""
 for arg in "$@"; do
   case "${arg}" in
     *=*)
@@ -430,36 +425,77 @@ for arg in "$@"; do
       use_sudo="$val"
       ;;
     *)
-      PARSE_ERROR="${PARSE_ERROR}Unknown parameter: $key; "
+      # unknown keys are reported by the validation block below
       ;;
   esac
 done
 
-# ---- Detect sudo ----
-detect_sudo
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+_unknown=""
+for _a in "$@"; do
+  case "${_a%%=*}" in
+    name|state|gid|system|local|non_unique|force|use_sudo) ;;
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
 
-# ---- Validate parameters ----
-[ -n "$name" ] || { FAILED=true; MSG="Missing required argument: name"; emit_result; }
-[ -z "$PARSE_ERROR" ] || { FAILED=true; MSG="$PARSE_ERROR"; emit_result; }
+[ -n "$name" ] || { FAILED=true; MSG="name is required"; emit_result; }
+_re_name='^[A-Za-z_][A-Za-z0-9_.-]*\$?$'
+[[ "$name" =~ $_re_name ]] || { FAILED=true; MSG="name must be a valid group name (letters, digits, _ . -, starting with a letter or _); got '$name'"; emit_result; }
 
-# Validate state
 case "$state" in
   present|absent) ;;
   *)
-    FAILED=true; MSG="Invalid state: $state. Valid values: present, absent"
+    FAILED=true; MSG="state must be one of: present, absent; got '$state'"
     emit_result
     ;;
 esac
 
-# Validate gid if provided
 if [ -n "$gid" ]; then
-  case "$gid" in
-    ''|*[!0-9]*)
-      FAILED=true; MSG="GID must be a non-negative integer"
-      emit_result
+  [[ "$gid" =~ ^[0-9]+$ ]] || { FAILED=true; MSG="gid must be a non-negative integer; got '$gid'"; emit_result; }
+  if [ "${#gid}" -gt 10 ] || [ "$((10#$gid))" -gt 4294967294 ]; then
+    FAILED=true; MSG="gid must be between 0 and 4294967294; got '$gid'"; emit_result
+  fi
+  gid=$((10#$gid))
+fi
+
+# Re-parse booleans strictly (the parser above is lenient), then normalise.
+for _arg in "$@"; do
+  case "${_arg%%=*}" in
+    system|local|non_unique|force)
+      _k="${_arg%%=*}"; _v="${_arg#*=}"
+      if [ -n "$_v" ]; then
+        _b="$(_norm_bool "$_v")"
+        [ "$_b" != INVALID ] || { FAILED=true; MSG="$_k must be a boolean (true/false/yes/no); got '$_v'"; emit_result; }
+        printf -v "$_k" '%s' "$_b"
+      fi
       ;;
   esac
+done
+
+if [ "$non_unique" = true ] && [ -z "$gid" ]; then
+  FAILED=true; MSG="non_unique requires gid"; emit_result
 fi
+
+case "${use_sudo,,}" in
+  auto) use_sudo=auto ;;
+  true|yes) use_sudo=true ;;
+  false|no) use_sudo=false ;;
+  *)
+    FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'"
+    emit_result
+    ;;
+esac
+
+# ---- Host access starts here ----
+if [ -f /etc/login.defs ]; then
+  get_id_ranges
+fi
+
+# ---- Detect sudo ----
+detect_sudo
 
 # ---- MAIN logic ----
 # Get current GID if group exists (suppress output, we only need exit code)
