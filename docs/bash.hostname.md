@@ -78,3 +78,12 @@ deploy ALL=(root) NOPASSWD: /usr/bin/hostnamectl set-hostname *, /usr/bin/tee /e
       bash.hostname:
         name: web-server-01
 ```
+
+## Input validation
+
+Parameters are validated before any host access (no sudo, no `hostnamectl`). Any failure prints `{"failed":true,"msg":...}` and exits 1.
+
+- Unknown command-line parameters: `Unsupported parameter(s): <names>` (`use` is accepted but not currently implemented by the script)
+- `name` is required and must be an RFC 1123 hostname (labels of letters, digits, hyphens, up to 63 chars each; up to 253 chars total)
+- `use` must be one of `systemd, static, transient, pretty, both`
+- `use_sudo` must be one of `auto, true, false, yes, no`

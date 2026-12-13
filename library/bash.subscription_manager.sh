@@ -187,6 +187,7 @@ RELEASE=""
 REPOS=""
 SERVER_HOSTNAME=""
 FORCE_REGISTER=false
+SERVER_INSECURE=false # accepted, not implemented
 USE_SUDO="auto"
 
 # ---- Helpers (shared boilerplate, no jq dependency) ----
@@ -194,8 +195,11 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
+# Emit true/false as JSON literals; anything else (e.g. an invalid bool) as a quoted string.
+jq_bool() { case "$1" in true|false) printf '%s' "$1" ;; *) jq_safe "$1" ;; esac; }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
 detect_sudo() {
@@ -233,16 +237,24 @@ emit_result() {
   out+=",\"activationkey\": $(jq_safe "$ACTIVATIONKEY")"
   out+=",\"org_id\": $(jq_safe "$ORG_ID")"
   out+=",\"pool\": $(jq_safe "$POOL")"
-  out+=",\"auto_attach\": $AUTO_ATTACH"
+  out+=",\"auto_attach\": $(jq_bool "$AUTO_ATTACH")"
   out+=",\"release\": $(jq_safe "$RELEASE")"
   out+=",\"repos\": $(jq_safe "$REPOS")"
   out+=",\"server_hostname\": $(jq_safe "$SERVER_HOSTNAME")"
-  out+=",\"force_register\": $FORCE_REGISTER"
+  out+=",\"force_register\": $(jq_bool "$FORCE_REGISTER")"
   out+=",\"use_sudo\": $(jq_safe "$USE_SUDO")"
   out+="}}"
   out+="}"
   printf '%s\n' "$out"
+  [ "$FAILED" = true ] && exit 1
   exit 0
+}
+
+# Same mapping as before validation existed: only 1/yes/true/True/TRUE are true
+# (so 'on', 'Yes', 'YES' stay false); other recognisable booleans are false; garbage is INVALID.
+_norm_bool() {
+  case "$1" in 1|yes|true|True|TRUE) echo true; return ;; esac
+  case "${1,,}" in false|no|off|on|yes|true|0) echo false;; *) echo INVALID;; esac
 }
 
 # ---- Parse arguments (positional key=value) ----
@@ -258,23 +270,100 @@ for arg in "$@"; do
     activationkey) ACTIVATIONKEY="$val" ;;
     org_id) ORG_ID="$val" ;;
     pool) POOL="$val" ;;
-    auto_attach)
-      case "$val" in 1|yes|true|True|TRUE) AUTO_ATTACH=true ;; *) AUTO_ATTACH=false ;; esac ;;
+    auto_attach) AUTO_ATTACH="$val" ;;
     release) RELEASE="$val" ;;
     repos) REPOS="$val" ;;
     server_hostname) SERVER_HOSTNAME="$val" ;;
-    force_register)
-      case "$val" in 1|yes|true|True|TRUE) FORCE_REGISTER=true ;; *) FORCE_REGISTER=false ;; esac ;;
+    force_register) FORCE_REGISTER="$val" ;;
+    server_insecure) SERVER_INSECURE="$val" ;; # accepted, not implemented
     use_sudo) USE_SUDO="$val" ;;
   esac
 done
 
-detect_sudo
+# ---- Validate input (before any host access) ----
+_unknown=""
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  case "${_a%%=*}" in
+    state|username|password|activationkey|org_id|pool|auto_attach|release|repos|server_hostname|force_register|use_sudo) ;;
+    server_insecure) ;; # accepted, not implemented
+    *) case ", $_unknown, " in *", ${_a%%=*}, "*) ;; *) _unknown+="${_unknown:+, }${_a%%=*}" ;; esac ;;
+  esac
+done
+[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
 
 case "$STATE" in
   present|absent) ;;
-  *) FAILED=true; MSG="Invalid state '$STATE' (expected present|absent)."; emit_result ;;
+  *) FAILED=true; MSG="state must be one of: present, absent; got '$STATE'"; emit_result ;;
 esac
+
+case "${USE_SUDO,,}" in
+  auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
+  yes) USE_SUDO=true ;;
+  no) USE_SUDO=false ;;
+  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'"; emit_result ;;
+esac
+
+for _b in AUTO_ATTACH FORCE_REGISTER SERVER_INSECURE; do
+  _v="${!_b}"
+  [ -n "$_v" ] || _v=false
+  _n=$(_norm_bool "$_v")
+  if [ "$_n" = INVALID ]; then
+    _p="${_b,,}"
+    FAILED=true; MSG="$_p must be a boolean (true/false/yes/no); got '$_v'"; emit_result
+  fi
+  printf -v "$_b" '%s' "$_n"
+done
+
+for _b in USERNAME PASSWORD ACTIVATIONKEY ORG_ID POOL RELEASE REPOS SERVER_HOSTNAME; do
+  case "${!_b}" in
+    *$'\n'*) FAILED=true; MSG="${_b,,} must be a single line without newlines"; emit_result ;;
+  esac
+done
+
+if [ "$STATE" = present ]; then
+  if [ -n "$ACTIVATIONKEY" ]; then
+    # Without force_register an already-registered host never registers, so the
+    # org_id requirement is enforced later (after the registered check).
+    if [ "$FORCE_REGISTER" = true ]; then
+      [ -n "$ORG_ID" ] || { FAILED=true; MSG="activationkey requires org_id"; emit_result; }
+    fi
+  elif [ "$FORCE_REGISTER" = true ]; then
+    # Credentials are only needed when a registration will happen. Without
+    # force_register an already-registered host just reconciles release/repos,
+    # so the requirement is enforced later (after the registered check).
+    [ -n "$USERNAME" ] || { FAILED=true; MSG="username is required when force_register=true (unless activationkey is set)"; emit_result; }
+    [ -n "$PASSWORD" ] || { FAILED=true; MSG="password is required when force_register=true (unless activationkey is set)"; emit_result; }
+  fi
+fi
+
+for _b in POOL REPOS; do
+  if [ -n "${!_b}" ]; then
+    IFS=',' read -ra _items <<< "${!_b}"
+    for _i in "${_items[@]}"; do
+      _i="${_i#"${_i%%[![:space:]]*}"}"; _i="${_i%"${_i##*[![:space:]]}"}"
+      case "$_i" in
+        *[[:space:]]*) FAILED=true; MSG="${_b,,} must be a comma-separated list of items without whitespace; got '${!_b}'"; emit_result ;;
+      esac
+    done
+  fi
+done
+
+if [ -n "$RELEASE" ]; then
+  _re='^[0-9A-Za-z.]+$'
+  [[ "$RELEASE" =~ $_re ]] || { FAILED=true; MSG="release must be a version such as 9, 9.2 or 7Server; got '$RELEASE'"; emit_result; }
+fi
+
+if [ -n "$SERVER_HOSTNAME" ]; then
+  _re='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+  _sh_host="${SERVER_HOSTNAME%:*}"; _sh_port=""
+  case "$SERVER_HOSTNAME" in *:*) _sh_port="${SERVER_HOSTNAME##*:}" ;; *) _sh_host="$SERVER_HOSTNAME" ;; esac
+  [[ "$_sh_host" =~ $_re ]] || { FAILED=true; MSG="server_hostname must be a valid hostname (RFC 1123) with optional :port; got '$SERVER_HOSTNAME'"; emit_result; }
+  if [ -n "$_sh_port" ]; then
+    { [[ "$_sh_port" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$_sh_port))" -ge 1 ] && [ "$((10#$_sh_port))" -le 65535 ]; } || { FAILED=true; MSG="server_hostname port must be 1-65535; got '$SERVER_HOSTNAME'"; emit_result; }
+  fi
+fi
+
+detect_sudo
 
 if ! command_exists subscription-manager; then
   FAILED=true; MSG="The 'subscription-manager' command is required but not found on this system."; emit_result

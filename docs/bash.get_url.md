@@ -63,7 +63,7 @@ A pure Bash replacement for `ansible.builtin.get_url` — callable as **`bash.ge
 |---|---|---|---|
 | `url` | str | — | Source URL to download (**required**) |
 | `dest` | str | — | Local destination path (**required**) |
-| `checksum` | str | — | Checksum for verification. Format: `algo:hex`, e.g. `sha256:abc...`. Supported algos: `sha256`, `sha1`, `md5` |
+| `checksum` | str | — | Checksum for verification. Format: `algo:hex`, e.g. `sha256:abc...`. Supported algos: `sha512`, `sha384`, `sha256`, `sha224`, `sha1`, `md5` (hex is case-insensitive) |
 | `mode` | str | `0644` | Octal file mode applied on write (via `install`) |
 | `tmp_dest` | str | `/tmp` | Temporary directory for the download staging file |
 | `use_sudo` | str/bool | `auto` | `auto` (sudo if non-root), `true` (always), `false` (never). When `false`, runs as connecting user — useful for world-writable destinations like `/tmp` |
@@ -131,3 +131,13 @@ This means re-running the same task with the same `url` and `checksum` after the
 ## Atomic Move
 
 The downloaded file is staged in a temp location (`tmp_dest`, default `/tmp`), verified (if checksum is given), then atomically moved into place via the `install` command (which also sets the `mode`). This prevents partial/corrupt files at the destination.
+
+## Input validation
+
+Checked before any download, checksum command or sudo; failures print `{"failed":true,"msg":...}` and exit 1.
+
+- Unknown parameters are rejected: `Unsupported parameter(s): <keys>`.
+- `url` and `dest` are required; `url` must match `^(https?|ftp|file)://\S+$`; `dest` and `tmp_dest` must be absolute paths.
+- `checksum` must be `<algo>:<hex>` with algo `sha512`, `sha384`, `sha256`, `sha224`, `sha1` or `md5` and the matching hex length (128/96/64/56/40/32); upper-case hex is accepted and lower-cased before comparison. The algorithm is never passed to a command unless it passes this check.
+- `mode` must be an octal mode such as `0644` or `644`.
+- `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.

@@ -139,3 +139,16 @@ deploy ALL=(root) NOPASSWD: /usr/bin/firewall-cmd *
         service: ssh
         state: enabled
 ```
+
+## Input validation
+
+Inputs are validated before the module touches the host (no sudo, no `firewall-cmd`). A failure returns `failed: true` with a message and exit code 1:
+
+- Unknown parameters: `Unsupported parameter(s): <names>`.
+- `state` must be one of `enabled`, `disabled`, `present`, `absent`.
+- `permanent`, `immediate`, `offline`, `masquerade`, `icmp_block_inversion` must be booleans (`true/false/yes/no`).
+- `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
+- `port` must look like `80/tcp` or `5000-5100/udp` (tcp, udp, sctp, dccp), numbers 1-65535, start not above end.
+- `forward_port` (documented, not implemented) must look like `port=80:proto=tcp:toport=8080[:toaddr=<addr>]`; `target` must be `default`, `ACCEPT`, `DROP` or `REJECT`; `timeout` must be a non-negative integer.
+- `zone` and `interface` must not contain whitespace; values must not contain newlines.
+- At least one of `service`, `port`, `protocol`, `source`, `interface`, `rich_rule`, `masquerade`, `icmp_block`, `icmp_block_inversion` is required.

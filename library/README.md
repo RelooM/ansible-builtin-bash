@@ -6,30 +6,30 @@ Each file in this directory is an executable Ansible module written in Bash — 
 
 | Module | File | Lines | Distro | Replaces | Description |
 |--------|------|------:|--------|----------|-------------|
-| `bash.dnf` | `bash.dnf.sh` | 980 | 🔴 RHEL | `ansible.builtin.dnf` | Package management — install, remove, update, repos, groups, security/bugfix filters, autoremove, download-only, dnf4/dnf5 auto-detection |
-| `bash.yum` | `bash.yum.sh` | 1053 | 🔴 RHEL | `ansible.builtin.yum` | Install, remove, update, repos, groups, excludes, gpg, cache, autoremove. Auto-detects `yum` (EL7) vs `dnf`; dnf-only flags skipped on legacy yum |
-| `bash.apt` | `bash.apt.sh` | 725 | 🟢 Debian | `ansible.builtin.apt` | Package management — install, remove, upgrade, dist-upgrade, local `.deb`, autoremove, purge, cache, lock timeout |
-| `bash.dpkg` | `bash.dpkg.sh` | 494 | 🟢 Debian | `ansible.builtin.dpkg_selections` | Package selection state (`hold`/`install`/`deinstall`/`purge`) and `.deb` file install/remove |
-| `bash.deb822_repository` | `bash.deb822_repository.sh` | 799 | 🟢 Debian | `ansible.builtin.deb822_repository` | Manage deb822 `.sources` files in `/etc/apt/sources.list.d/` |
-| `bash.debconf` | `bash.debconf.sh` | 171 | 🟢 Debian | `ansible.builtin.debconf` | Pre-seed debconf database for non-interactive package install |
-| `bash.systemd` | `bash.systemd.sh` | 550 | 🔀 Cross | `ansible.builtin.systemd_service` | systemd unit lifecycle — start, stop, restart, reload, enable, disable, daemon-reload, mask/unmask |
-| `bash.service` | `bash.service.sh` | 237 | 🔀 Cross | `ansible.builtin.service` | Service wrapper — delegates to `systemctl` (systemd) or `service` (sysvinit) |
-| `bash.user` | `bash.user.sh` | 690 | 🔀 Cross | `ansible.builtin.user` | User management — create, modify, remove, UID, groups, shell, home, password |
-| `bash.group` | `bash.group.sh` | 502 | 🔀 Cross | `ansible.builtin.group` | Group management — create, modify, remove, GID, system groups |
-| `bash.hostname` | `bash.hostname.sh` | 78 | 🔀 Cross | `ansible.builtin.hostname` | Set hostname via `hostnamectl` |
-| `bash.timezone` | `bash.timezone.sh` | 143 | 🔀 Cross | `ansible.builtin.timezone` | Set timezone via `timedatectl set-timezone` |
-| `bash.reboot` | `bash.reboot.sh` | 92 | 🔀 Cross | `ansible.builtin.reboot` | Reboot system via `shutdown -r` |
-| `bash.sysctl` | `bash.sysctl.sh` | 119 | 🔀 Cross | `ansible.builtin.sysctl` | Kernel parameters — runtime and persistent config |
-| `bash.known_hosts` | `bash.known_hosts.sh` | 73 | 🔀 Cross | `ansible.builtin.known_hosts` | SSH host keys in `known_hosts` files |
-| `bash.get_url` | `bash.get_url.sh` | 112 | 🔀 Cross | `ansible.builtin.get_url` | Download URL with checksum, atomic move, mode setting |
-| `bash.lineinfile` | `bash.lineinfile.sh` | 213 | 🔀 Cross | `ansible.builtin.lineinfile` | Ensure a line is present/absent in a file |
-| `bash.firewalld` | `bash.firewalld.sh` | 393 | 🔴 RHEL | `ansible.posix.firewalld` | Firewall management via `firewall-cmd` |
-| `bash.selinux` | `bash.selinux.sh` | 213 | 🔴 RHEL | `ansible.posix.selinux` | SELinux mode, policy, booleans |
-| `bash.iptables` | `bash.iptables.sh` | 428 | 🔀 Cross | `ansible.builtin.iptables` | iptables rule management — tables, chains, rules, ipv4/ipv6 |
-| `bash.rpm_key` | `bash.rpm_key.sh` | 281 | 🔴 RHEL | `ansible.builtin.rpm_key` | RPM GPG key import/remove |
-| `bash.yum_repository` | `bash.yum_repository.sh` | 99 | 🔴 RHEL | `ansible.builtin.yum_repository` | Manage `.repo` files in `/etc/yum.repos.d/` |
-| `bash.subscription_manager` | `bash.subscription_manager.sh` | 292 | 🔴 RHEL | `community.general.redhat_subscription` | RHSM registration, pools, repos |
-| `bash.tuned` | `bash.tuned.sh` | 202 | 🔴 RHEL | `community.general.tuned` | Performance profile management via `tuned-adm` |
+| `bash.dnf` | `bash.dnf.sh` | 1161 | 🔴 RHEL | `ansible.builtin.dnf` | Package management — install, remove, update, repos, groups, security/bugfix filters, autoremove, download-only, dnf4/dnf5 auto-detection |
+| `bash.yum` | `bash.yum.sh` | 1205 | 🔴 RHEL | `ansible.builtin.yum` | Install, remove, update, repos, groups, excludes, gpg, cache, autoremove. Auto-detects `yum` (EL7) vs `dnf`; dnf-only flags skipped on legacy yum |
+| `bash.apt` | `bash.apt.sh` | 871 | 🟢 Debian | `ansible.builtin.apt` | Package management — install, remove, upgrade, dist-upgrade, local `.deb`, autoremove, purge, cache, lock timeout |
+| `bash.dpkg` | `bash.dpkg.sh` | 633 | 🟢 Debian | `ansible.builtin.dpkg_selections` | Package selection state (`hold`/`install`/`deinstall`/`purge`) and `.deb` file install/remove |
+| `bash.deb822_repository` | `bash.deb822_repository.sh` | 977 | 🟢 Debian | `ansible.builtin.deb822_repository` | Manage deb822 `.sources` files in `/etc/apt/sources.list.d/` |
+| `bash.debconf` | `bash.debconf.sh` | 310 | 🟢 Debian | `ansible.builtin.debconf` | Pre-seed debconf database for non-interactive package install |
+| `bash.systemd` | `bash.systemd.sh` | 677 | 🔀 Cross | `ansible.builtin.systemd_service` | systemd unit lifecycle — start, stop, restart, reload, enable, disable, daemon-reload, mask/unmask |
+| `bash.service` | `bash.service.sh` | 364 | 🔀 Cross | `ansible.builtin.service` | Service wrapper — delegates to `systemctl` (systemd) or `service` (sysvinit) |
+| `bash.user` | `bash.user.sh` | 851 | 🔀 Cross | `ansible.builtin.user` | User management — create, modify, remove, UID, groups, shell, home, password |
+| `bash.group` | `bash.group.sh` | 633 | 🔀 Cross | `ansible.builtin.group` | Group management — create, modify, remove, GID, system groups |
+| `bash.hostname` | `bash.hostname.sh` | 218 | 🔀 Cross | `ansible.builtin.hostname` | Set hostname via `hostnamectl` |
+| `bash.timezone` | `bash.timezone.sh` | 258 | 🔀 Cross | `ansible.builtin.timezone` | Set timezone via `timedatectl set-timezone` |
+| `bash.reboot` | `bash.reboot.sh` | 241 | 🔀 Cross | `ansible.builtin.reboot` | Reboot system via `shutdown -r` |
+| `bash.sysctl` | `bash.sysctl.sh` | 260 | 🔀 Cross | `ansible.builtin.sysctl` | Kernel parameters — runtime and persistent config |
+| `bash.known_hosts` | `bash.known_hosts.sh` | 232 | 🔀 Cross | `ansible.builtin.known_hosts` | SSH host keys in `known_hosts` files |
+| `bash.get_url` | `bash.get_url.sh` | 254 | 🔀 Cross | `ansible.builtin.get_url` | Download URL with checksum, atomic move, mode setting |
+| `bash.lineinfile` | `bash.lineinfile.sh` | 344 | 🔀 Cross | `ansible.builtin.lineinfile` | Ensure a line is present/absent in a file |
+| `bash.firewalld` | `bash.firewalld.sh` | 543 | 🔴 RHEL | `ansible.posix.firewalld` | Firewall management via `firewall-cmd` |
+| `bash.selinux` | `bash.selinux.sh` | 327 | 🔴 RHEL | `ansible.posix.selinux` | SELinux mode, policy, booleans |
+| `bash.iptables` | `bash.iptables.sh` | 616 | 🔀 Cross | `ansible.builtin.iptables` | iptables rule management — tables, chains, rules, ipv4/ipv6 |
+| `bash.rpm_key` | `bash.rpm_key.sh` | 416 | 🔴 RHEL | `ansible.builtin.rpm_key` | RPM GPG key import/remove |
+| `bash.yum_repository` | `bash.yum_repository.sh` | 301 | 🔴 RHEL | `ansible.builtin.yum_repository` | Manage `.repo` files in `/etc/yum.repos.d/` |
+| `bash.subscription_manager` | `bash.subscription_manager.sh` | 474 | 🔴 RHEL | `community.general.redhat_subscription` | RHSM registration, pools, repos |
+| `bash.tuned` | `bash.tuned.sh` | 314 | 🔴 RHEL | `community.general.tuned` | Performance profile management via `tuned-adm` |
 | `sample_bash` | `sample_bash.sh` | 33 | — | — | Working example demonstrating the module contract |
 
 ## Per-Module Documentation
@@ -75,6 +75,20 @@ done
 # ---- Main logic ----
 echo '{"changed": false, "msg": "Module stub — replace with real logic"}'
 ```
+
+## Input Validation
+
+Every `bash.*` module validates its arguments right after parsing, in a block
+marked `# ---- Validate input (before any host access) ----`, before any sudo,
+package manager or file access. A bad value fails fast with
+`{"failed": true, "msg": "..."}` and exit code 1; unknown parameters are rejected
+(`Unsupported parameter(s): k1, k2`). Messages follow one grammar:
+`<p> is required`, `<p> must be one of: a, b; got 'x'`,
+`<p> must be a boolean (true/false/yes/no); got 'x'`,
+`<p> must be a non-negative integer; got 'x'`, `<a> requires <b>`,
+`<a> and <b> are mutually exclusive`, `one of a, b is required`. Each module's doc
+in `../docs/` has an "Input validation" section, and each test playbook has a `NEG`
+block that asserts the rejections.
 
 ## Args Bridge and Check Mode
 

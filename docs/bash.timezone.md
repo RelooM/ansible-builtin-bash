@@ -91,3 +91,11 @@ deploy ALL=(root) NOPASSWD: /usr/bin/timedatectl set-timezone *, /usr/bin/timeda
 
 - `timedatectl` must be available (systemd-based host)
 - `sudo` is only required when running as a non-root user with `use_sudo` set to `auto` or `true`
+
+## Input validation
+
+Parameters are validated before any host access (no sudo, no `timedatectl`). Any failure returns `failed: true` with a `msg` and exit code 1.
+
+- Unknown parameters: `Unsupported parameter(s): <names>`
+- `name` (alias `timezone`) is required and may only contain letters, digits, `_ + . / -`, with no `..` path segment
+- `use_sudo` must be one of `auto, true, false, yes, no`

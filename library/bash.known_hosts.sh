@@ -133,9 +133,73 @@ state="$(_get state "present")"
 path_file="$(_get path "${HOME:-/root}/.ssh/known_hosts")"
 hash_host="$(_get hash_host "false")"
 
-if [ -z "$name" ]; then
-  echo "{\"failed\":true,\"msg\":\"name is required\",\"rc\":0,\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
-  exit 1
+use_sudo="$(_get use_sudo "auto")"
+
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+_jesc() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+_vfail() { echo "{\"failed\":true,\"msg\":\"$(_jesc "$1")\"}"; exit 1; }
+
+# Unknown parameters: key=value args plus keys of the ARGS_JSON env var.
+_keys=()
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do _keys+=("${_a%%=*}"); done
+if [ -n "${ARGS_JSON:-}" ]; then
+  while IFS= read -r _k; do
+    [ -n "$_k" ] && _keys+=("$_k")
+  done < <(printf '%s' "$ARGS_JSON" | tr '\n\r\t' '   ' | grep -oE '"[A-Za-z_][A-Za-z0-9_-]*"[[:space:]]*:' | sed -E 's/^"//; s/"[[:space:]]*:$//')
+fi
+_unknown=()
+for _k in ${_keys[@]+"${_keys[@]}"}; do
+  case "$_k" in
+    name|key|state|path|hash_host|use_sudo|_ansible_*) ;;
+    *) _unknown+=("$_k") ;;
+  esac
+done
+if [ ${#_unknown[@]} -gt 0 ]; then
+  _u="${_unknown[*]}"
+  _vfail "Unsupported parameter(s): ${_u// /, }"
+fi
+
+[ -n "$name" ] || _vfail "name is required"
+if [[ "$name" =~ [[:space:]] ]]; then
+  _vfail "name must be a host name without whitespace; got '$name'"
+fi
+
+case "$state" in
+  present|absent) ;;
+  *) _vfail "state must be one of: present, absent; got '$state'" ;;
+esac
+
+case "${use_sudo,,}" in
+  auto|true|false|yes|no) ;;
+  *) _vfail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
+
+_n="$(_norm_bool "$hash_host")"
+[ "$_n" = INVALID ] && _vfail "hash_host must be a boolean (true/false/yes/no); got '$hash_host'"
+hash_host="$_n"
+
+if [[ "$path_file" != /* && "$path_file" != "~/"* ]]; then
+  _vfail "path must be an absolute path or start with '~/'; got '$path_file'"
+fi
+case "$path_file" in "~/"*) path_file="${HOME:-/root}/${path_file#\~/}" ;; esac
+
+if [ "$state" = "present" ] && [ -z "$key" ]; then
+  _vfail "key is required when state=present"
+fi
+if [ -n "$key" ]; then
+  # `ssh-keyscan` output is '<host> <type> <base64>': drop a leading host token
+  # equal to name so the entry written below is '<name> <type> <base64>'.
+  if [[ "$key" == "$name "* ]] && [[ "${key#"$name "}" =~ ^(ssh-|ecdsa-sha2-|sk-) ]]; then
+    key="${key#"$name "}"
+  fi
+  if [[ "$key" == *$'\n'* ]] || ! [[ "$key" =~ ^(ssh-|ecdsa-sha2-|sk-)[A-Za-z0-9@._-]+\ [A-Za-z0-9+/]{16,}={0,3}(\ .*)?$ ]]; then
+    _vfail "key must be an OpenSSH public key line '<type> <base64> [comment]' on a single line; got '$key'"
+  fi
 fi
 
 [ "${ANSIBLE_CHECK_MODE:-false}" = true ] || mkdir -p "$(dirname "$path_file")" 2>/dev/null
@@ -155,19 +219,15 @@ if [ "$state" = "absent" ]; then
       grep -vF -- "$name" "$path_file" > "${path_file}.tmp" 2>/dev/null || true
       mv "${path_file}.tmp" "$path_file"
     fi
-    echo "{\"changed\":true,\"name\":\"$name\",\"state\":\"absent\",\"path\":\"$path_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+    echo "{\"changed\":true,\"name\":\"$(_jesc "$name")\",\"state\":\"absent\",\"path\":\"$(_jesc "$path_file")\",\"invocation\":{\"module_args\":{\"name\":\"$(_jesc "$name")\",\"state\":\"$(_jesc "$state")\"}}}"
   else
-    echo "{\"changed\":false,\"name\":\"$name\",\"state\":\"absent\",\"path\":\"$path_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+    echo "{\"changed\":false,\"name\":\"$(_jesc "$name")\",\"state\":\"absent\",\"path\":\"$(_jesc "$path_file")\",\"invocation\":{\"module_args\":{\"name\":\"$(_jesc "$name")\",\"state\":\"$(_jesc "$state")\"}}}"
   fi
 else
-  if [ -z "$key" ]; then
-    echo "{\"failed\":true,\"msg\":\"key is required when state=present\",\"rc\":0,\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
-    exit 1
-  fi
   if grep -qF "$entry" "$path_file" 2>/dev/null; then
-    echo "{\"changed\":false,\"name\":\"$name\",\"state\":\"present\",\"path\":\"$path_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+    echo "{\"changed\":false,\"name\":\"$(_jesc "$name")\",\"state\":\"present\",\"path\":\"$(_jesc "$path_file")\",\"invocation\":{\"module_args\":{\"name\":\"$(_jesc "$name")\",\"state\":\"$(_jesc "$state")\"}}}"
   else
     [ "${ANSIBLE_CHECK_MODE:-false}" = true ] || printf '%s\n' "$entry" >> "$path_file"
-    echo "{\"changed\":true,\"name\":\"$name\",\"state\":\"present\",\"path\":\"$path_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+    echo "{\"changed\":true,\"name\":\"$(_jesc "$name")\",\"state\":\"present\",\"path\":\"$(_jesc "$path_file")\",\"invocation\":{\"module_args\":{\"name\":\"$(_jesc "$name")\",\"state\":\"$(_jesc "$state")\"}}}"
   fi
 fi

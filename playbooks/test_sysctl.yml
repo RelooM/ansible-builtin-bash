@@ -6,49 +6,204 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_sysctl.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     sys_param: vm.swappiness
     sys_value: "15"
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - sys_param is defined and sys_param is string and sys_param | length > 0
+          - sys_param is match('^[a-z0-9_.]+$')
+          - sys_value is defined and sys_value | string | length > 0
+          - sys_value | string is match('^[A-Za-z0-9_.:+/-]+([ ][A-Za-z0-9_.:+/-]+)*$')
+        fail_msg: "Invalid input: sys_param must match ^[a-z0-9_.]+$ (got '{{ sys_param | default('undefined') }}'); sys_value must be a non-empty value of letters, digits and _.:+/- separated by single spaces, with no shell metacharacters (got '{{ sys_value | default('undefined') }}'). Nothing was changed."
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.sysctl — rejects bad state
+      bash.sysctl:
+        name: vm.nonexistent_neg_test
+        value: '1'
+        state: bogus
+      register: neg_0
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0 is failed
+          - neg_0 is not changed
+          - "'state must be one of:' in neg_0.msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+
+    - name: NEG bash.sysctl — rejects missing name
+      bash.sysctl:
+        value: '1'
+      register: neg_1
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'name is required' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+
+    - name: NEG bash.sysctl — rejects bad name format
+      bash.sysctl:
+        name: 'bad;name'
+        value: '1'
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — bad name format rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2 is failed
+          - neg_2 is not changed
+          - "'name must be a sysctl key' in neg_2.msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+
+    - name: NEG bash.sysctl — rejects missing value
+      bash.sysctl:
+        name: vm.nonexistent_neg_test
+        state: present
+      register: neg_3
+      ignore_errors: true
+    - name: NEG ASSERT — missing value rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'value is required when state=present' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+
+    - name: NEG bash.sysctl — rejects bad boolean
+      bash.sysctl:
+        name: vm.nonexistent_neg_test
+        value: '1'
+        sysctl_set: maybe
+      register: neg_4
+      ignore_errors: true
+    - name: NEG ASSERT — bad boolean rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'sysctl_set must be a boolean' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
+
+    - name: NEG bash.sysctl — rejects relative sysctl_file
+      bash.sysctl:
+        name: vm.nonexistent_neg_test
+        value: '1'
+        sysctl_file: relative/x.conf
+      register: neg_5
+      ignore_errors: true
+    - name: NEG ASSERT — relative sysctl_file rejected
+      ansible.builtin.assert:
+        that:
+          - neg_5 is failed
+          - neg_5 is not changed
+          - "'sysctl_file must be an absolute path' in neg_5.msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+        quiet: true
+
+    - name: NEG bash.sysctl — rejects bad use_sudo
+      bash.sysctl:
+        name: vm.nonexistent_neg_test
+        value: '1'
+        use_sudo: maybe
+      register: neg_6
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_6 is failed
+          - neg_6 is not changed
+          - "'use_sudo must be one of:' in neg_6.msg"
+        fail_msg: "expected validation failure, got: {{ neg_6 }}"
+        quiet: true
+
+    - name: NEG bash.sysctl — rejects unknown parameter
+      bash.sysctl:
+        name: vm.nonexistent_neg_test
+        value: '1'
+        bogus_param: 1
+      register: neg_7
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_7 is failed
+          - neg_7 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_7.msg"
+        fail_msg: "expected validation failure, got: {{ neg_7 }}"
+        quiet: true
+
     - name: Capture existing sysctl value
-      ansible.builtin.command: "sysctl -n {{ sys_param }}"
+      ansible.builtin.shell: "PATH=\"$PATH:/usr/local/sbin:/usr/sbin:/sbin\" sysctl -n {{ sys_param }}"
       register: sc_cur
       changed_when: false
       failed_when: false
 
-    - name: bash.sysctl — set {{ sys_param }}={{ sys_value }} (run1, expect changed)
-      bash.sysctl:
-        name: "{{ sys_param }}"
-        value: "{{ sys_value }}"
-        state: present
-        sysctl_set: true
-      register: sc_r1
+    - name: Record whether the default sysctl config file already exists
+      ansible.builtin.stat:
+        path: /etc/sysctl.d/99-ansible.conf
+      become: true
+      register: sc_file
 
-    - name: bash.sysctl — set same value (idempotent)
-      bash.sysctl:
-        name: "{{ sys_param }}"
-        value: "{{ sys_value }}"
-        state: present
-        sysctl_set: true
-      register: sc_r2
+    - block:
+        - name: bash.sysctl — set {{ sys_param }}={{ sys_value }} (run1, expect changed)
+          bash.sysctl:
+            name: "{{ sys_param }}"
+            value: "{{ sys_value }}"
+            state: present
+            sysctl_set: true
+          register: sc_r1
 
-    - name: ASSERT — set changed first, idempotent after
-      ansible.builtin.assert:
-        that:
-          - sc_r1 is changed and sc_r1 is success
-          - sc_r2 is not changed and sc_r2 is success
-        fail_msg: "bash.sysctl test failed"
+        - name: bash.sysctl — set same value (idempotent)
+          bash.sysctl:
+            name: "{{ sys_param }}"
+            value: "{{ sys_value }}"
+            state: present
+            sysctl_set: true
+          register: sc_r2
 
-    - name: CLEANUP — remove entry from config (always)
-      bash.sysctl:
-        name: "{{ sys_param }}"
-        state: absent
-      failed_when: false
+        - name: ASSERT — set changed first, idempotent after
+          ansible.builtin.assert:
+            that:
+              - sc_r1 is changed and sc_r1 is success
+              - sc_r2 is not changed and sc_r2 is success
+            fail_msg: "bash.sysctl test failed"
 
-    - name: CLEANUP — restore original live value if it differed (always)
-      ansible.builtin.command: "sysctl -w {{ sys_param }}={{ sc_cur.stdout }}"
-      when: sc_cur.rc == 0 and sc_cur.stdout | length > 0 and sc_cur.stdout != sys_value
-      changed_when: false
-      failed_when: false
+      always:
+        - name: CLEANUP — remove entry from config (always)
+          bash.sysctl:
+            name: "{{ sys_param }}"
+            state: absent
+          failed_when: false
+
+        - name: CLEANUP — remove default config file if the test created it and only the module header is left (always)
+          ansible.builtin.shell: |
+            f=/etc/sysctl.d/99-ansible.conf
+            if [ -f "$f" ] && ! grep -qvE '^[[:space:]]*(#.*)?$' "$f"; then rm -f "$f" && echo removed; fi
+          become: true
+          when: not (sc_file.stat.exists | default(true))
+          register: sc_rmfile
+          changed_when: "'removed' in sc_rmfile.stdout"
+          failed_when: false
+
+        - name: CLEANUP — restore original live value (always)
+          ansible.builtin.shell: "PATH=\"$PATH:/usr/local/sbin:/usr/sbin:/sbin\" sysctl -w {{ (sys_param ~ '=' ~ sc_cur.stdout) | quote }}"
+          become: true
+          when: sc_cur.rc == 0 and sc_cur.stdout | length > 0 and sc_cur.stdout != sys_value
+          changed_when: false
+          failed_when: false

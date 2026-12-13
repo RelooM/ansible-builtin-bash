@@ -220,6 +220,8 @@ jq_safe() {
   s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
+# Emit true/false as JSON literals; anything else (e.g. an invalid bool) as a quoted string.
+jq_bool() { case "$1" in true|false) printf '%s' "$1" ;; *) jq_safe "$1" ;; esac; }
 
 # ---- Helper: emit JSON result and exit ----
 emit_result() {
@@ -246,9 +248,9 @@ emit_result() {
 
   out+=",\"invocation\": {\"module_args\": {"
   out+="\"state\": $(jq_safe "$state")"
-  out+=",\"permanent\": $permanent"
-  out+=",\"immediate\": $immediate"
-  out+=",\"offline\": $offline"
+  out+=",\"permanent\": $(jq_bool "$permanent")"
+  out+=",\"immediate\": $(jq_bool "$immediate")"
+  out+=",\"offline\": $(jq_bool "$offline")"
   [ -n "$zone" ] && out+=",\"zone\": $(jq_safe "$zone")"
   [ -n "$service" ] && out+=",\"service\": $(jq_safe "$service")"
   [ -n "$port" ] && out+=",\"port\": $(jq_safe "$port")"
@@ -256,14 +258,14 @@ emit_result() {
   [ -n "$source_addr" ] && out+=",\"source\": $(jq_safe "$source_addr")"
   [ -n "$interface" ] && out+=",\"interface\": $(jq_safe "$interface")"
   [ -n "$rich_rule" ] && out+=",\"rich_rule\": $(jq_safe "$rich_rule")"
-  [ -n "$masquerade" ] && out+=",\"masquerade\": $masquerade"
+  [ -n "$masquerade" ] && out+=",\"masquerade\": $(jq_bool "$masquerade")"
   [ -n "$icmp_block" ] && out+=",\"icmp_block\": $(jq_safe "$icmp_block")"
-  [ -n "$icmp_block_inversion" ] && out+=",\"icmp_block_inversion\": $icmp_block_inversion"
+  [ -n "$icmp_block_inversion" ] && out+=",\"icmp_block_inversion\": $(jq_bool "$icmp_block_inversion")"
   out+=",\"use_sudo\": $(jq_safe "$use_sudo")"
   out+="}}}"
 
   echo "$out"
-  if [ "$FAILED" = true ]; then exit 1; fi
+  [ "$FAILED" = true ] && exit 1
   exit 0
 }
 
@@ -314,17 +316,15 @@ run_query() {
   return $rc
 }
 
-normalize_bool() {
-  # echoes "true"/"false" or "INVALID"
-  case "$1" in
-    1|yes|true|True|TRUE|on) echo "true" ;;
-    0|no|false|False|FALSE|off) echo "false" ;;
-    *) echo "INVALID" ;;
-  esac
-}
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
 # ---- Argument parsing ----
-PARSE_ERROR=""
+# Keys are validated below (allow-list); the loop only assigns known ones.
+# forward_port, target and timeout are documented but not implemented; they are
+# parsed here only so they can be validated.
+forward_port=""
+target=""
+timeout=""
 while [ $# -gt 0 ]; do
   case "$1" in
     zone=*) zone="${1#*=}" ;;
@@ -342,41 +342,98 @@ while [ $# -gt 0 ]; do
     immediate=*) immediate="${1#*=}" ;;
     offline=*) offline="${1#*=}" ;;
     use_sudo=*) use_sudo="${1#*=}" ;;
-    *) PARSE_ERROR="${PARSE_ERROR}Unknown parameter: ${1%%=*}; " ;;
+    forward_port=*) forward_port="${1#*=}" ;; # accepted, not implemented
+    target=*) target="${1#*=}" ;;             # accepted, not implemented
+    timeout=*) timeout="${1#*=}" ;;           # accepted, not implemented
   esac
   shift
 done
 
-[ -z "$PARSE_ERROR" ] || { FAILED=true; MSG="$PARSE_ERROR"; emit_result; }
+# ---- Validate input (before any host access) ----
+_unknown=""
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  case "${_a%%=*}" in
+    zone|service|port|protocol|source|interface|rich_rule|masquerade|icmp_block|icmp_block_inversion|state|permanent|immediate|offline|use_sudo) ;;
+    forward_port|target|timeout) ;; # accepted, not implemented
+    *) case ", $_unknown, " in *", ${_a%%=*}, "*) ;; *) _unknown+="${_unknown:+, }${_a%%=*}" ;; esac ;;
+  esac
+done
+[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
 
-# ---- Validate state ----
 case "$state" in
   enabled|disabled|present|absent) ;;
-  *) FAILED=true; MSG="Invalid state: $state. Choices: enabled, disabled, present, absent"; emit_result ;;
+  *) FAILED=true; MSG="state must be one of: enabled, disabled, present, absent; got '$state'"; emit_result ;;
 esac
 
-# ---- Normalize & validate booleans ----
-permanent=$(normalize_bool "$permanent")
-[ "$permanent" != "INVALID" ] || { FAILED=true; MSG="permanent must be a boolean"; emit_result; }
-immediate=$(normalize_bool "$immediate")
-[ "$immediate" != "INVALID" ] || { FAILED=true; MSG="immediate must be a boolean"; emit_result; }
-offline=$(normalize_bool "$offline")
-[ "$offline" != "INVALID" ] || { FAILED=true; MSG="offline must be a boolean"; emit_result; }
-if [ -n "$masquerade" ]; then
-  masquerade=$(normalize_bool "$masquerade")
-  [ "$masquerade" != "INVALID" ] || { FAILED=true; MSG="masquerade must be a boolean"; emit_result; }
+for _b in permanent immediate offline; do
+  _v="${!_b}"
+  _n=$(_norm_bool "$_v")
+  [ "$_n" != "INVALID" ] || { FAILED=true; MSG="$_b must be a boolean (true/false/yes/no); got '$_v'"; emit_result; }
+  printf -v "$_b" '%s' "$_n"
+done
+for _b in masquerade icmp_block_inversion; do
+  _v="${!_b}"
+  if [ -n "$_v" ]; then
+    _n=$(_norm_bool "$_v")
+    [ "$_n" != "INVALID" ] || { FAILED=true; MSG="$_b must be a boolean (true/false/yes/no); got '$_v'"; emit_result; }
+    printf -v "$_b" '%s' "$_n"
+  fi
+done
+
+case "${use_sudo,,}" in
+  auto|true|false) use_sudo="${use_sudo,,}" ;;
+  yes) use_sudo=true ;;
+  no) use_sudo=false ;;
+  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'"; emit_result ;;
+esac
+
+if [ -n "$timeout" ]; then
+  [[ "$timeout" =~ ^[0-9]+$ ]] || { FAILED=true; MSG="timeout must be a non-negative integer; got '$timeout'"; emit_result; }
 fi
-if [ -n "$icmp_block_inversion" ]; then
-  icmp_block_inversion=$(normalize_bool "$icmp_block_inversion")
-  [ "$icmp_block_inversion" != "INVALID" ] || { FAILED=true; MSG="icmp_block_inversion must be a boolean"; emit_result; }
+if [ -n "$target" ]; then
+  case "$target" in
+    default|ACCEPT|DROP|REJECT) ;;
+    *) FAILED=true; MSG="target must be one of: default, ACCEPT, DROP, REJECT; got '$target'"; emit_result ;;
+  esac
 fi
 
-# ---- At least one thing to manage ----
+if [ -n "$port" ]; then
+  _re='^([0-9]+)(-([0-9]+))?/(tcp|udp|sctp|dccp)$'
+  [[ "$port" =~ $_re ]] || { FAILED=true; MSG="port must be <port>[-<port>]/<tcp|udp|sctp|dccp>; got '$port'"; emit_result; }
+  _lo=$((10#${BASH_REMATCH[1]})); _hi=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+  if [ "$_lo" -lt 1 ] || [ "$_lo" -gt 65535 ] || [ "$_hi" -lt 1 ] || [ "$_hi" -gt 65535 ]; then
+    FAILED=true; MSG="port must be between 1 and 65535; got '$port'"; emit_result
+  fi
+  [ "$_lo" -le "$_hi" ] || { FAILED=true; MSG="port range start must be <= end; got '$port'"; emit_result; }
+fi
+if [ -n "$forward_port" ]; then
+  _re='^port=([0-9]+):proto=(tcp|udp|sctp|dccp):toport=([0-9]+)(:toaddr=[^:[:space:]]+)?$'
+  [[ "$forward_port" =~ $_re ]] || { FAILED=true; MSG="forward_port must be port=<port>:proto=<proto>:toport=<port>[:toaddr=<addr>]; got '$forward_port'"; emit_result; }
+  for _p in "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"; do
+    if [ "$((10#$_p))" -lt 1 ] || [ "$((10#$_p))" -gt 65535 ]; then
+      FAILED=true; MSG="forward_port must be between 1 and 65535; got '$forward_port'"; emit_result
+    fi
+  done
+fi
+for _b in zone interface; do
+  _v="${!_b}"
+  case "$_v" in
+    *[[:space:]]*) FAILED=true; MSG="$_b must be a name without whitespace; got '$_v'"; emit_result ;;
+  esac
+done
+for _b in service port protocol source_addr interface rich_rule icmp_block zone; do
+  _v="${!_b}"
+  case "$_v" in
+    *$'\n'*) FAILED=true; MSG="$_b must be a single line without newlines; got '${_v//$'\n'/\\n}'"; emit_result ;;
+  esac
+done
+
+# At least one thing to manage
 if [ -z "$service" ] && [ -z "$port" ] && [ -z "$protocol" ] && [ -z "$source_addr" ] \
    && [ -z "$interface" ] && [ -z "$rich_rule" ] && [ -z "$masquerade" ] \
    && [ -z "$icmp_block" ] && [ -z "$icmp_block_inversion" ]; then
   FAILED=true
-  MSG="At least one of service, port, protocol, source, interface, rich_rule, masquerade, icmp_block, or icmp_block_inversion must be specified"
+  MSG="one of service, port, protocol, source, interface, rich_rule, masquerade, icmp_block, icmp_block_inversion is required"
   emit_result
 fi
 

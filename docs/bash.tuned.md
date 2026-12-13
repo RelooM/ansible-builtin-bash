@@ -100,3 +100,11 @@ deploy ALL=(root) NOPASSWD: /usr/bin/tuned-adm *
         name: virtual-guest
         state: present
 ```
+
+## Input validation
+
+Input is validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true`, exit code 1 and a clear `msg`. Unknown parameters are rejected (`Unsupported parameter(s): ...`). Boolean parameters accept `true/false/yes/no` (also `on/off/1/0`).
+
+- `state` must be `present`, `absent` or `recommended`.
+- `name` (alias `profile`) is required when `state=present` and must match `^[A-Za-z0-9_.-]+$`.
+- `use_sudo` must be one of `auto`, `true`, `false`, `yes`, `no`.

@@ -130,3 +130,14 @@ deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start nginx.service, /usr/bin/sys
       bash.service:
         daemon_reload: true
 ```
+
+## Input validation
+
+Checked before any host access (no sudo, no `systemctl`); failures exit 1 with `failed: true`.
+
+- Unknown parameters are rejected: `Unsupported parameter(s): <keys>`.
+- `state` must be one of `started`, `stopped`, `restarted`, `reloaded` (or the aliases `start`, `stop`, `restart`, `reload`).
+- `enabled` and `daemon_reload` must be booleans (`true/false/yes/no`).
+- `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
+- `name` is required (except with `daemon_reload: true`) and must not contain whitespace.
+- At least one of `state`, `enabled`, `daemon_reload` is required.

@@ -6,6 +6,7 @@
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_firewalld.yml --module-path library --limit redhat
 # Skipped automatically when firewall-cmd is not installed on the target.
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: redhat
   gather_facts: true
   vars:
@@ -13,8 +14,24 @@
     fw_port: "9999/tcp"
     fw_service: https
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - fw_zone is defined and fw_zone | string | length > 0
+          - fw_zone is string
+          - fw_zone is match('^[A-Za-z0-9][A-Za-z0-9_-]*$')
+          - fw_port is defined and fw_port | string | length > 0
+          - fw_port | string is match('^[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp|sctp|dccp)$')
+          - (fw_port | string).split('/')[0].split('-') | map('int') | min >= 1
+          - (fw_port | string).split('/')[0].split('-') | map('int') | max <= 65535
+          - fw_service is defined and fw_service | string | length > 0
+          - fw_service is string
+          - fw_service is match('^[A-Za-z0-9][A-Za-z0-9_-]*$')
+        fail_msg: "fw_zone and fw_service must match ^[A-Za-z0-9][A-Za-z0-9_-]*$; fw_port must look like 9999/tcp (or 9000-9010/udp) with ports in 1..65535 and protocol tcp|udp|sctp|dccp"
+        quiet: true
+
     - name: Check firewall-cmd availability
-      ansible.builtin.command: which -s firewall-cmd
+      ansible.builtin.shell: "command -v firewall-cmd >/dev/null 2>&1 || test -x /usr/sbin/firewall-cmd || test -x /sbin/firewall-cmd"
       register: fw_cmd
       changed_when: false
       failed_when: false
@@ -27,6 +44,183 @@
       ansible.builtin.debug:
         msg: "firewalld not installed on this host — skipping bash.firewalld tests"
       when: not fw_available
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.firewalld — rejects bad state
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        state: "bogus"
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - neg_state is not changed
+          - "'state must be one of:' in neg_state.msg"
+        fail_msg: "expected validation failure, got: {{ neg_state }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects non-boolean permanent
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        permanent: "maybe"
+      register: neg_perm
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean permanent rejected
+      ansible.builtin.assert:
+        that:
+          - neg_perm is failed
+          - neg_perm is not changed
+          - "'permanent must be a boolean' in neg_perm.msg"
+        fail_msg: "expected validation failure, got: {{ neg_perm }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects malformed port
+      bash.firewalld:
+        port: "80"
+        state: "disabled"
+      register: neg_port
+      ignore_errors: true
+    - name: NEG ASSERT — malformed port rejected
+      ansible.builtin.assert:
+        that:
+          - neg_port is failed
+          - neg_port is not changed
+          - "'port must be <port>' in neg_port.msg"
+        fail_msg: "expected validation failure, got: {{ neg_port }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects port out of range
+      bash.firewalld:
+        port: "70000/tcp"
+      register: neg_portrange
+      ignore_errors: true
+    - name: NEG ASSERT — port out of range rejected
+      ansible.builtin.assert:
+        that:
+          - neg_portrange is failed
+          - neg_portrange is not changed
+          - "'port must be between 1 and 65535' in neg_portrange.msg"
+        fail_msg: "expected validation failure, got: {{ neg_portrange }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects reversed port range
+      bash.firewalld:
+        port: "200-100/tcp"
+      register: neg_portorder
+      ignore_errors: true
+    - name: NEG ASSERT — reversed port range rejected
+      ansible.builtin.assert:
+        that:
+          - neg_portorder is failed
+          - neg_portorder is not changed
+          - "'start must be <= end' in neg_portorder.msg"
+        fail_msg: "expected validation failure, got: {{ neg_portorder }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects malformed forward_port
+      bash.firewalld:
+        forward_port: "bogus"
+      register: neg_fwd
+      ignore_errors: true
+    - name: NEG ASSERT — malformed forward_port rejected
+      ansible.builtin.assert:
+        that:
+          - neg_fwd is failed
+          - neg_fwd is not changed
+          - "'forward_port must be' in neg_fwd.msg"
+        fail_msg: "expected validation failure, got: {{ neg_fwd }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects bad target
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        target: "bogus"
+      register: neg_target
+      ignore_errors: true
+    - name: NEG ASSERT — bad target rejected
+      ansible.builtin.assert:
+        that:
+          - neg_target is failed
+          - neg_target is not changed
+          - "'target must be one of:' in neg_target.msg"
+        fail_msg: "expected validation failure, got: {{ neg_target }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects non-integer timeout
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        timeout: "abc"
+      register: neg_timeout
+      ignore_errors: true
+    - name: NEG ASSERT — non-integer timeout rejected
+      ansible.builtin.assert:
+        that:
+          - neg_timeout is failed
+          - neg_timeout is not changed
+          - "'timeout must be a non-negative integer' in neg_timeout.msg"
+        fail_msg: "expected validation failure, got: {{ neg_timeout }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects zone with whitespace
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        zone: "a b"
+      register: neg_zone
+      ignore_errors: true
+    - name: NEG ASSERT — zone with whitespace rejected
+      ansible.builtin.assert:
+        that:
+          - neg_zone is failed
+          - neg_zone is not changed
+          - "'zone must be a name without whitespace' in neg_zone.msg"
+        fail_msg: "expected validation failure, got: {{ neg_zone }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects bad use_sudo
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        use_sudo: "maybe"
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects missing item to manage
+      bash.firewalld:
+        zone: "public"
+      register: neg_none
+      ignore_errors: true
+    - name: NEG ASSERT — missing item to manage rejected
+      ansible.builtin.assert:
+        that:
+          - neg_none is failed
+          - neg_none is not changed
+          - "'one of service, port' in neg_none.msg"
+        fail_msg: "expected validation failure, got: {{ neg_none }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects unknown parameter
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        bogus_param: 1
+      register: neg_unknown
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unknown is failed
+          - neg_unknown is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+        quiet: true
 
     - name: bash.firewalld — add port {{ fw_port }} (run1, expect changed)
       bash.firewalld:

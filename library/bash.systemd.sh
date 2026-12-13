@@ -223,11 +223,11 @@ emit_result() {
     out+=",\"invocation\": {\"module_args\": {\"name\": $(jq_safe "$name")"
     [ -n "$state" ] && out+=", \"state\": $(jq_safe "$state")"
     [ -n "$enabled" ] && out+=", \"enabled\": $(jq_safe "$enabled")"
-    out+=", \"daemon_reload\": $daemon_reload"
+    out+=", \"daemon_reload\": $(jq_bool "$daemon_reload")"
     [ -n "$masked" ] && out+=", \"masked\": $(jq_safe "$masked")"
     out+=", \"scope\": $(jq_safe "$scope")"
-    out+=", \"no_block\": $no_block"
-    out+=", \"force\": $force"
+    out+=", \"no_block\": $(jq_bool "$no_block")"
+    out+=", \"force\": $(jq_bool "$force")"
     out+=", \"use_sudo\": $(jq_safe "$use_sudo")}}"
 
     out+="}"
@@ -250,6 +250,8 @@ jq_safe() {
     s="${s//\"/\\\"}"
     printf '"%s"' "$s"
 }
+# Emit true/false as JSON literals; anything else (e.g. an invalid bool) as a quoted string.
+jq_bool() { case "$1" in true|false) printf '%s' "$1" ;; *) jq_safe "$1" ;; esac; }
 
 # ---- Helper: check if a command exists ----
 command_exists() {
@@ -413,73 +415,103 @@ for arg in "$@"; do
             state="$val"
             ;;
         enabled)
-            case "$val" in
-                1|yes|true|True|TRUE) enabled="true" ;;
-                *) enabled="false" ;;
-            esac
+            enabled="$val"
             ;;
         daemon_reload)
-            case "$val" in
-                1|yes|true|True|TRUE) daemon_reload=true ;;
-                *) daemon_reload=false ;;
-            esac
+            daemon_reload="$val"
             ;;
         masked)
-            case "$val" in
-                1|yes|true|True|TRUE) masked="true" ;;
-                *) masked="false" ;;
-            esac
+            masked="$val"
             ;;
         scope)
             scope="$val"
             ;;
         no_block)
-            case "$val" in
-                1|yes|true|True|TRUE) no_block=true ;;
-                *) no_block=false ;;
-            esac
+            no_block="$val"
             ;;
         force)
-            case "$val" in
-                1|yes|true|True|TRUE) force=true ;;
-                *) force=false ;;
-            esac
+            force="$val"
             ;;
         use_sudo)
             use_sudo="$val"
             ;;
-        *)
-            MSG="Unknown parameter: $key"
-            ;;
     esac
 done
 
-# ---- Validate required params (MUST be before detect_sudo due to set -u) ----
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+
+_unknown=""
+for _a in "$@"; do
+    case "${_a%%=*}" in
+        name|state|enabled|daemon_reload|masked|scope|no_block|force|use_sudo) ;;
+        *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+    esac
+done
+if [ -n "$_unknown" ]; then
+    FAILED=true
+    MSG="Unsupported parameter(s): $_unknown"
+    emit_result
+fi
+
+for _b in enabled daemon_reload masked no_block force; do
+    _v="${!_b}"
+    if [ -n "$_v" ]; then
+        _n="$(_norm_bool "$_v")"
+        if [ "$_n" = INVALID ]; then
+            FAILED=true
+            MSG="$_b must be a boolean (true/false/yes/no); got '$_v'"
+            emit_result
+        fi
+        printf -v "$_b" '%s' "$_n"
+    fi
+done
+
+case "${use_sudo,,}" in
+    auto|true|false) use_sudo="${use_sudo,,}" ;;
+    yes) use_sudo=true ;;
+    no) use_sudo=false ;;
+    *)
+        FAILED=true
+        MSG="use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'"
+        emit_result
+        ;;
+esac
+
+case "$scope" in
+    system|user) ;;
+    *)
+        FAILED=true
+        MSG="scope must be one of: system, user; got '$scope'"
+        emit_result
+        ;;
+esac
+
+case "$state" in
+    ""|started|stopped|restarted|reloaded|enabled|disabled|masked|unmasked) ;;
+    *)
+        FAILED=true
+        MSG="state must be one of: started, stopped, restarted, reloaded, enabled, disabled, masked, unmasked; got '$state'"
+        emit_result
+        ;;
+esac
+
 # daemon_reload is a global command that does not require a unit name.
 if [ -z "$name" ] && [ "$daemon_reload" != true ]; then
     FAILED=true
-    MSG="Unit name is required (name parameter)"
+    MSG="name is required"
     emit_result
 fi
-
-# ---- Validate scope ----
-if [ "$scope" != "system" ] && [ "$scope" != "user" ]; then
+if [[ "$name" =~ [[:space:]] ]]; then
     FAILED=true
-    MSG="scope must be 'system' or 'user', got '$scope'"
+    MSG="name must be a unit name without whitespace; got '$name'"
     emit_result
 fi
 
-# ---- Validate state ----
-if [ -n "$state" ]; then
-    case "$state" in
-        started|stopped|restarted|reloaded|enabled|disabled|masked|unmasked)
-            ;;
-        *)
-            FAILED=true
-            MSG="Invalid state '$state'. Valid states: started, stopped, restarted, reloaded, enabled, disabled, masked, unmasked"
-            emit_result
-            ;;
-    esac
+if [ -z "$state" ] && [ -z "$enabled" ] && [ -z "$masked" ] && [ "$daemon_reload" != true ]; then
+    FAILED=true
+    MSG="one of state, enabled, masked, daemon_reload is required"
+    emit_result
 fi
 
 # ---- Detect sudo prefix ----

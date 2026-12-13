@@ -50,8 +50,8 @@ Designed for environments with fine-grained sudo policies, mirroring the paramet
 |---|---|---|---|
 | `update_cache` / `expire-cache` | bool | `false` | Refresh cache before transaction |
 | `update_only` | bool | `false` | Only update existing packages (state=latest) |
-| `bugfix` | bool | `false` | Only bugfix updates (state=latest) **(dnf only)** |
-| `security` | bool | `false` | Only security updates (state=latest) **(dnf only)** |
+| `bugfix` | bool | `false` | Only bugfix updates (state=present or latest) **(dnf only)** |
+| `security` | bool | `false` | Only security updates (state=present or latest) **(dnf only)** |
 
 ### Security & GPG
 | Parameter | Type | Default | Description |
@@ -79,7 +79,7 @@ Designed for environments with fine-grained sudo policies, mirroring the paramet
 | `autoremove` | bool | `false` | Remove orphaned leaf packages |
 | `exclude` | list/str | — | Packages to exclude |
 | `lock_timeout` | int | `30` | Lock wait timeout (seconds) |
-| `use_backend` | str | `auto` | `auto` / `yum` / `dnf` |
+| `use_backend` | str | `auto` | `auto` / `yum` / `dnf` (`yum4` / `dnf4` accepted, treated as `auto`) |
 | `use_sudo` | str/bool | `auto` | `auto` (auto-detect: sudo if non-root), `true` (always), `false` (never) |
 | `list` | str | — | Non-idempotent list commands |
 
@@ -170,3 +170,16 @@ On RHEL / CentOS 7 the module uses the real `yum` (Python) backend. The followin
 - `bugfix` / `security` (update filters)
 
 Everything else (install/remove/latest, repos, excludes, gpg, cache, autoremove, groups) works identically across both backends.
+
+## Input validation
+
+Parameters are validated before any host access (no sudo, no package-manager call). Any failure returns `failed: true` with a `msg` and exit code 1.
+
+- Unknown parameters: `Unsupported parameter(s): <names>`
+- `state` must be one of `absent, present, installed, removed, latest`
+- `use_backend` must be one of `auto, yum, dnf, yum4, dnf4` (`yum4`/`dnf4` fall back to auto-detection); `use_sudo` one of `auto, true, false, yes, no`
+- Booleans (`autoremove`, `update_cache`, `update_only`, `allow_downgrade`, `allowerasing`, `nobest`, `install_weak_deps`, `skip_broken`, `download_only`, `cacheonly`, `bugfix`, `security`, `disable_gpg_check`, `sslverify`, `validate_certs`) accept `true/false/yes/no/on/off/1/0`; dnf-only flags are validated but still ignored on legacy yum
+- `lock_timeout` must be a non-negative integer
+- `conf_file`, `installroot`, `download_dir` must be absolute paths
+- `bugfix` / `security` are rejected with `state=absent`/`removed` (they filter install and update); `update_only` only has an effect with `state=latest` and is otherwise ignored
+- One of `name`, `list`, `autoremove` is required

@@ -2,83 +2,192 @@
 # Test playbook for bash.apt — covers update_cache, install (single +
 # multiple), idempotency, latest, absent + idempotent absent, and a
 # non-failing autoremove (debian/ubuntu only).
-# Self-reverts: removes the installed test package in post_tasks.
+# Self-reverts: removes the installed test package in a block/always.
 #
 # NOTE: curl is a hard dependency of bash.get_url / bash.rpm_key, so it is
-# NOT used as a test package. wget is used instead (safe + ubiquitous).
+# NOT used as a test package. hello is used instead (small, normally not
+# preinstalled, so removing it afterwards does not strip a base package).
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_apt.yml --module-path library --limit debian
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: debian
   gather_facts: true
   vars:
-    test_pkg: wget
+    test_pkg: hello
   pre_tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - test_pkg is defined and test_pkg | string | length > 0
+          - test_pkg is string
+          - test_pkg is match('^[A-Za-z0-9][A-Za-z0-9.+_-]*$')
+        fail_msg: "test_pkg must be a package name matching ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ (no commas, spaces or shell metacharacters)"
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.apt — rejects bad state
+      bash.apt:
+        name: nonexistent-neg-test
+        state: bogus
+      register: neg_0
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0 is failed
+          - neg_0 is not changed
+          - "'state must be one of:' in neg_0.msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+    - name: NEG bash.apt — rejects missing name/deb/update_cache/upgrade
+      bash.apt:
+        state: present
+      register: neg_1
+      ignore_errors: true
+    - name: NEG ASSERT — missing name/deb/update_cache/upgrade rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'one of name, deb, update_cache, upgrade is required' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+    - name: NEG bash.apt — rejects bad boolean
+      bash.apt:
+        name: nonexistent-neg-test
+        purge: maybe
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — bad boolean rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2 is failed
+          - neg_2 is not changed
+          - "'purge must be a boolean' in neg_2.msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+    - name: NEG bash.apt — rejects bad integer
+      bash.apt:
+        name: nonexistent-neg-test
+        lock_timeout: abc
+      register: neg_3
+      ignore_errors: true
+    - name: NEG ASSERT — bad integer rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'lock_timeout must be a non-negative integer' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+    - name: NEG bash.apt — rejects bad upgrade value
+      bash.apt:
+        upgrade: bogus
+      register: neg_4
+      ignore_errors: true
+    - name: NEG ASSERT — bad upgrade value rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'upgrade must be one of:' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
+    - name: NEG bash.apt — rejects relative deb path
+      bash.apt:
+        deb: relative.deb
+      register: neg_5
+      ignore_errors: true
+    - name: NEG ASSERT — relative deb path rejected
+      ansible.builtin.assert:
+        that:
+          - neg_5 is failed
+          - neg_5 is not changed
+          - "'deb must be an absolute path' in neg_5.msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+        quiet: true
+    - name: NEG bash.apt — rejects unknown parameter
+      bash.apt:
+        name: nonexistent-neg-test
+        bogus_param: 1
+      register: neg_6
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_6 is failed
+          - neg_6 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_6.msg"
+        fail_msg: "expected validation failure, got: {{ neg_6 }}"
+        quiet: true
+
     - name: BASELINE — ensure test package is absent (clean start)
       bash.apt:
         name: "{{ test_pkg }}"
         state: absent
       failed_when: false
   tasks:
-    - name: bash.apt — update_cache (run, expect changed)
-      bash.apt:
-        update_cache: true
-      register: apt_cache
-      until: apt_cache is success
-      retries: 3
-      delay: 5
+    - block:
+        - name: bash.apt — update_cache (run, expect changed)
+          bash.apt:
+            update_cache: true
+          register: apt_cache
+          until: apt_cache is success
+          retries: 3
+          delay: 5
 
-    - name: bash.apt — install {{ test_pkg }} (run1, expect changed)
-      bash.apt:
-        name: "{{ test_pkg }}"
-        state: present
-      register: apt_r1
+        - name: bash.apt — install {{ test_pkg }} (run1, expect changed)
+          bash.apt:
+            name: "{{ test_pkg }}"
+            state: present
+          register: apt_r1
 
-    - name: bash.apt — install {{ test_pkg }} (idempotent)
-      bash.apt:
-        name: "{{ test_pkg }}"
-        state: present
-      register: apt_r2
+        - name: bash.apt — install {{ test_pkg }} (idempotent)
+          bash.apt:
+            name: "{{ test_pkg }}"
+            state: present
+          register: apt_r2
 
-    - name: bash.apt — install multiple {{ test_pkg }},curl
-      bash.apt:
-        name: "{{ test_pkg }},curl"
-        state: present
-      register: apt_multi
+        - name: bash.apt — install multiple {{ test_pkg }},curl
+          bash.apt:
+            name: "{{ test_pkg }},curl"
+            state: present
+          register: apt_multi
 
-    - name: bash.apt — upgrade {{ test_pkg }} to latest
-      bash.apt:
-        name: "{{ test_pkg }}"
-        state: latest
-      register: apt_latest
+        - name: bash.apt — upgrade {{ test_pkg }} to latest
+          bash.apt:
+            name: "{{ test_pkg }}"
+            state: latest
+          register: apt_latest
 
-    - name: bash.apt — remove {{ test_pkg }} (run1, expect changed)
-      bash.apt:
-        name: "{{ test_pkg }}"
-        state: absent
-      register: apt_wget_rm
+        - name: bash.apt — remove {{ test_pkg }} (run1, expect changed)
+          bash.apt:
+            name: "{{ test_pkg }}"
+            state: absent
+          register: apt_wget_rm
 
-    - name: bash.apt — remove {{ test_pkg }} (idempotent)
-      bash.apt:
-        name: "{{ test_pkg }}"
-        state: absent
-      register: apt_wget_rm2
+        - name: bash.apt — remove {{ test_pkg }} (idempotent)
+          bash.apt:
+            name: "{{ test_pkg }}"
+            state: absent
+          register: apt_wget_rm2
 
-    - name: ASSERT — changed on first install, idempotent on re-run, no failures
-      ansible.builtin.assert:
-        that:
-          - apt_cache is success
-          - apt_r1 is changed and apt_r1 is success
-          - apt_r2 is not changed and apt_r2 is success
-          - apt_multi is success
-          - apt_latest is success
-          - apt_wget_rm is changed and apt_wget_rm is success
-          - apt_wget_rm2 is not changed and apt_wget_rm2 is success
-        fail_msg: "bash.apt test failed — see registered results above"
+        - name: ASSERT — changed on first install, idempotent on re-run, no failures
+          ansible.builtin.assert:
+            that:
+              - apt_cache is success
+              - apt_r1 is changed and apt_r1 is success
+              - apt_r2 is not changed and apt_r2 is success
+              - apt_multi is success
+              - apt_latest is success
+              - apt_wget_rm is changed and apt_wget_rm is success
+              - apt_wget_rm2 is not changed and apt_wget_rm2 is success
+            fail_msg: "bash.apt test failed — see registered results above"
 
-  post_tasks:
-    - name: CLEANUP — remove test package
-      bash.apt:
-        name: "{{ test_pkg }}"
-        state: absent
-      failed_when: false
+      always:
+        - name: CLEANUP — remove test package (always)
+          bash.apt:
+            name: "{{ test_pkg }}"
+            state: absent
+          failed_when: false

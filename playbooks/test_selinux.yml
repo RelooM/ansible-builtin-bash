@@ -10,7 +10,7 @@
   gather_facts: true
   tasks:
     - name: Check SELinux tooling
-      ansible.builtin.command: which -s getenforce
+      ansible.builtin.shell: "command -v getenforce >/dev/null 2>&1 || test -x /usr/sbin/getenforce || test -x /sbin/getenforce"
       register: se_cmd
       changed_when: false
       failed_when: false
@@ -30,6 +30,95 @@
       ansible.builtin.debug:
         msg: "SELinux not active on this host — skipping bash.selinux tests"
       when: se_cmd.rc != 0
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.selinux — rejects bad state
+      bash.selinux:
+        state: bogus
+      register: neg_0
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0 is failed
+          - neg_0 is not changed
+          - "'state must be one of:' in neg_0.msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+
+    - name: NEG bash.selinux — rejects missing state
+      bash.selinux:
+        policy: targeted
+      register: neg_1
+      ignore_errors: true
+    - name: NEG ASSERT — missing state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'state is required' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+
+    - name: NEG bash.selinux — rejects bad policy
+      bash.selinux:
+        state: permissive
+        policy: bogus
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — bad policy rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2 is failed
+          - neg_2 is not changed
+          - "'policy must be one of:' in neg_2.msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+
+    - name: NEG bash.selinux — rejects relative configfile
+      bash.selinux:
+        state: permissive
+        configfile: relative/config
+      register: neg_3
+      ignore_errors: true
+    - name: NEG ASSERT — relative configfile rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'configfile must be an absolute path' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+
+    - name: NEG bash.selinux — rejects bad use_sudo
+      bash.selinux:
+        state: permissive
+        use_sudo: maybe
+      register: neg_4
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'use_sudo must be one of:' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
+
+    - name: NEG bash.selinux — rejects unknown parameter
+      bash.selinux:
+        state: permissive
+        bogus_param: 1
+      register: neg_5
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_5 is failed
+          - neg_5 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_5.msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+        quiet: true
 
     - name: bash.selinux — set permissive (run1, expect changed)
       bash.selinux:

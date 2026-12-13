@@ -131,7 +131,7 @@ A pure Bash replacement for `ansible.builtin.iptables` — callable as **`bash.i
 | `action` | str | `append` | `append` (add rule at end, `-A`), `insert` (insert at top, `-I`) |
 | `rule_num` | int | — | Rule number for insert/delete by position |
 | `ip_version` | str | `ipv4` | `ipv4` (iptables), `ipv6` (ip6tables) |
-| `protocol` | str | — | Protocol: `tcp`, `udp`, `icmp`, `icmpv6`, `all` |
+| `protocol` | str | — | Protocol: `tcp`, `udp`, `icmp`, `icmpv6`, `all`, any name from `/etc/protocols`, or a number 0-255 |
 | `source` | str | — | Source address or CIDR range |
 | `destination` | str | — | Destination address or CIDR range |
 | `source_port` | str | — | Source port or port range |
@@ -217,3 +217,16 @@ deploy ALL=(root) NOPASSWD: /usr/sbin/iptables *, /usr/sbin/ip6tables *, /usr/sb
 - `state: absent`: only removes (`-D`) the rule if `iptables -C` returns zero (rule exists)
 - `flush` and `policy` operations always execute (they are explicit state-setting operations)
 - Repeat runs with the same parameters produce `changed: false` when the rule is already in place
+
+## Input validation
+
+Checked before any host access (no sudo, no `iptables`); failures exit 1 with `failed: true`.
+
+- Unknown parameters are rejected: `Unsupported parameter(s): <keys>`. Documented-but-not-yet-implemented keys (`ip_version`, `match`, `comment`, `ctstate`, `set`, `flush`, `policy`, `rule`) are accepted and value-checked but have no effect.
+- `chain` and `state` are required; `table`, `action`, `state`, `ip_version`, `policy` must be one of their listed values.
+- `protocol` must be a protocol name (`tcp`, `udp`, `icmp`, `icmpv6`, `sctp`, `esp`, `gre`, `all`, ... anything from `/etc/protocols`) or a number 0-255, optionally prefixed with `!`.
+- `source_port` / `destination_port` accept ports, service names (`http`), ranges (`80:443`), comma lists (`80,443`) and an optional leading `!`; whitespace and shell metacharacters are rejected, and purely numeric ports must be in 0-65535.
+- `ctstate` items must be among `NEW, ESTABLISHED, RELATED, INVALID, UNTRACKED`.
+- `rule_num` and `wait` must be non-negative integers; `rule_num` is required for `action: insert` with `state: present`.
+- `fragment`, `set`, `flush` must be booleans; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
+- `to_destination` requires `jump: DNAT`; `to_source` requires `jump: SNAT`.

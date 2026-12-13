@@ -161,6 +161,7 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
 
@@ -208,6 +209,7 @@ emit_result() {
   out+="}}"
   out+="}"
   printf '%s\n' "$out"
+  [ "$FAILED" = true ] && exit 1
   exit 0
 }
 
@@ -237,18 +239,44 @@ for arg in "$@"; do
     name) NAME="$val" ;;
     state) STATE="$val" ;;
     enabled) ENABLED="$val" ;;
-    daemon_reload)
-      case "$val" in 1|yes|true|True|TRUE) DAEMON_RELOAD=true ;; *) DAEMON_RELOAD=false ;; esac ;;
+    daemon_reload) DAEMON_RELOAD="$val" ;;
     use_sudo) USE_SUDO="$val" ;;
   esac
 done
 
-detect_sudo
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
-# ---- Validate (daemon_reload is a global command and does not require a name) ----
-if [ -z "$NAME" ] && [ "$DAEMON_RELOAD" != "true" ]; then
-  FAILED=true; MSG="Parameter 'name' is required."; emit_result
+_unknown=""
+for _a in "$@"; do
+  case "${_a%%=*}" in
+    name|state|enabled|daemon_reload|use_sudo) ;;
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+if [ -n "$_unknown" ]; then
+  FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result
 fi
+
+for _b in ENABLED DAEMON_RELOAD; do
+  _v="${!_b}"
+  if [ -n "$_v" ] && [ "$_v" != "null" ]; then
+    _n="$(_norm_bool "$_v")"
+    if [ "$_n" = INVALID ]; then
+      FAILED=true; MSG="${_b,,} must be a boolean (true/false/yes/no); got '$_v'"; emit_result
+    fi
+    printf -v "$_b" '%s' "$_n"
+  fi
+done
+[ "$ENABLED" = "null" ] && ENABLED=""
+[ -z "$DAEMON_RELOAD" ] && DAEMON_RELOAD=false
+
+case "${USE_SUDO,,}" in
+  auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
+  yes) USE_SUDO=true ;;
+  no) USE_SUDO=false ;;
+  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'"; emit_result ;;
+esac
 
 case "$STATE" in
   started|start) STATE="started" ;;
@@ -256,15 +284,22 @@ case "$STATE" in
   restarted|restart) STATE="restarted" ;;
   reloaded|reload) STATE="reloaded" ;;
   "") STATE="" ;;
-  *) FAILED=true; MSG="Invalid state: $STATE (expected started|stopped|restarted|reloaded)."; emit_result ;;
+  *) FAILED=true; MSG="state must be one of: started, stopped, restarted, reloaded, start, stop, restart, reload; got '$STATE'"; emit_result ;;
 esac
 
-if [ -n "$ENABLED" ]; then
-  case "$ENABLED" in
-    true|True|TRUE|1|yes|false|False|FALSE|0|no) ;;
-    *) FAILED=true; MSG="Invalid enabled: $ENABLED (expected true|false)."; emit_result ;;
-  esac
+# daemon_reload is a global command and does not require a name.
+if [ -z "$NAME" ] && [ "$DAEMON_RELOAD" != "true" ]; then
+  FAILED=true; MSG="name is required"; emit_result
 fi
+if [[ "$NAME" =~ [[:space:]] ]]; then
+  FAILED=true; MSG="name must be a unit name without whitespace; got '$NAME'"; emit_result
+fi
+
+if [ -z "$STATE" ] && [ -z "$ENABLED" ] && [ "$DAEMON_RELOAD" != "true" ]; then
+  FAILED=true; MSG="one of state, enabled, daemon_reload is required"; emit_result
+fi
+
+detect_sudo
 
 if ! command_exists systemctl; then
   FAILED=true; MSG="The 'systemctl' command is required but not found on this system."; emit_result

@@ -5,17 +5,164 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_lineinfile.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     test_file: /tmp/bashmods_lineinfile_test.txt
     test_line: "managed_by = bash.lineinfile"
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - test_file is defined and test_file | string | length > 0
+          - test_file is string
+          - test_file is match('^/(var/)?tmp/[A-Za-z0-9._/-]+$')
+          - "'..' not in test_file"
+          - test_line is defined and test_line | string | length > 0
+          - test_line is string
+          - test_line is match('^[A-Za-z0-9 _.=:@/#,+-]+$')
+        fail_msg: "test_file must be an absolute path under /tmp or /var/tmp matching ^/(var/)?tmp/[A-Za-z0-9._/-]+$ without '..' (it is overwritten and deleted); test_line must be non-empty, single-line, and contain only [A-Za-z0-9 _.=:@/#,+-]"
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.lineinfile — rejects bad state
+      bash.lineinfile:
+        path: /tmp/bashmods_neg_nonexistent.txt
+        line: x
+        state: bogus
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - neg_state is not changed
+          - "'state must be one of:' in neg_state.msg"
+        fail_msg: "expected validation failure, got: {{ neg_state }}"
+        quiet: true
+    - name: NEG bash.lineinfile — rejects missing path
+      bash.lineinfile:
+        line: x
+      register: neg_nopath
+      ignore_errors: true
+    - name: NEG ASSERT — missing path rejected
+      ansible.builtin.assert:
+        that:
+          - neg_nopath is failed
+          - neg_nopath is not changed
+          - "'path is required' in neg_nopath.msg"
+        fail_msg: "expected validation failure, got: {{ neg_nopath }}"
+        quiet: true
+    - name: NEG bash.lineinfile — rejects relative path
+      bash.lineinfile:
+        path: relative/file.txt
+        line: x
+      register: neg_relpath
+      ignore_errors: true
+    - name: NEG ASSERT — relative path rejected
+      ansible.builtin.assert:
+        that:
+          - neg_relpath is failed
+          - neg_relpath is not changed
+          - "'path must be an absolute path' in neg_relpath.msg"
+        fail_msg: "expected validation failure, got: {{ neg_relpath }}"
+        quiet: true
+    - name: NEG bash.lineinfile — rejects non-boolean create
+      bash.lineinfile:
+        path: /tmp/bashmods_neg_nonexistent.txt
+        line: x
+        create: maybe
+      register: neg_bool
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean create rejected
+      ansible.builtin.assert:
+        that:
+          - neg_bool is failed
+          - neg_bool is not changed
+          - "'create must be a boolean' in neg_bool.msg"
+        fail_msg: "expected validation failure, got: {{ neg_bool }}"
+        quiet: true
+    - name: NEG bash.lineinfile — rejects state=present without line
+      bash.lineinfile:
+        path: /tmp/bashmods_neg_nonexistent.txt
+        state: present
+      register: neg_noline
+      ignore_errors: true
+    - name: NEG ASSERT — state=present without line rejected
+      ansible.builtin.assert:
+        that:
+          - neg_noline is failed
+          - neg_noline is not changed
+          - "'line is required when state=present' in neg_noline.msg"
+        fail_msg: "expected validation failure, got: {{ neg_noline }}"
+        quiet: true
+    - name: NEG bash.lineinfile — rejects state=absent without line or regex
+      bash.lineinfile:
+        path: /tmp/bashmods_neg_nonexistent.txt
+        state: absent
+      register: neg_absent
+      ignore_errors: true
+    - name: NEG ASSERT — state=absent without line or regex rejected
+      ansible.builtin.assert:
+        that:
+          - neg_absent is failed
+          - neg_absent is not changed
+          - "'one of line, regex is required when state=absent' in neg_absent.msg"
+        fail_msg: "expected validation failure, got: {{ neg_absent }}"
+        quiet: true
+    - name: NEG bash.lineinfile — rejects newline in line
+      bash.lineinfile:
+        path: /tmp/bashmods_neg_nonexistent.txt
+        line: "a\nb"
+      register: neg_nl
+      ignore_errors: true
+    - name: NEG ASSERT — newline in line rejected
+      ansible.builtin.assert:
+        that:
+          - neg_nl is failed
+          - neg_nl is not changed
+          - "'line must be a single line' in neg_nl.msg"
+        fail_msg: "expected validation failure, got: {{ neg_nl }}"
+        quiet: true
+    - name: NEG bash.lineinfile — rejects bad use_sudo
+      bash.lineinfile:
+        path: /tmp/bashmods_neg_nonexistent.txt
+        line: x
+        use_sudo: bogus
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+    - name: NEG bash.lineinfile — rejects unknown parameter
+      bash.lineinfile:
+        path: /tmp/bashmods_neg_nonexistent.txt
+        line: x
+        bogus_param: 1
+      register: neg_unk
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unk is failed
+          - neg_unk is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unk.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unk }}"
+        quiet: true
+
     - name: Prepare temp file
       ansible.builtin.copy:
         content: ""
         dest: "{{ test_file }}"
         mode: "0644"
+        owner: root
+      become: true
 
     - name: bash.lineinfile — ensure line present (run1, expect changed)
       bash.lineinfile:
@@ -50,4 +197,5 @@
       ansible.builtin.file:
         path: "{{ test_file }}"
         state: absent
+      become: true
       failed_when: false

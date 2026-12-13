@@ -106,3 +106,13 @@ deploy ALL=(root) NOPASSWD: /bin/sed -i *, /usr/bin/grep *
         path: /etc/myapp.conf
         line: "worker_count=4"
 ```
+
+## Input validation
+
+Checked before any host access (no sudo, no file reads); failures exit 1 with `failed: true`.
+
+- Unknown parameters are rejected: `Unsupported parameter(s): <keys>`.
+- `path` is required and must be absolute and single-line; `state` must be `present` or `absent`.
+- `create` must be a boolean; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
+- `line` and `regex` must not contain newlines.
+- `state=present` requires `line`; `state=absent` requires `line` or `regex`.

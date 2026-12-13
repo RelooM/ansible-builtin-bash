@@ -113,3 +113,14 @@ deploy ALL=(root) NOPASSWD: /usr/bin/sysctl -w *, /usr/bin/sysctl -p /etc/sysctl
         name: net.ipv4.ip_forward
         value: "1"
 ```
+
+## Input validation
+
+Input is validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true`, exit code 1 and a clear `msg`. Unknown parameters are rejected (`Unsupported parameter(s): ...`). Boolean parameters accept `true/false/yes/no` (also `on/off/1/0`).
+
+- `name` is required and must match `^[A-Za-z0-9_]+([./-][A-Za-z0-9_-]+)*$`.
+- `state` must be `present` or `absent`; `value` is required when `state=present` and must be a single line.
+- Booleans: `sysctl_set`, `reload`, `ignoreerrors` (`ignoreerrors` is accepted and validated but not yet implemented).
+- `sysctl_file` must be an absolute path.
+- `use_sudo` must be one of `auto`, `true`, `false`, `yes`, `no`; it now controls privilege escalation (`false` never uses sudo, `true` always does).
+- `key` (documented alias of `name`) is accepted but not yet implemented; use `name`.

@@ -14,12 +14,124 @@
 #
 # Usage (REAL REBOOT — confirm at the prompt or pass -e proceed=yes):
 #   ansible-playbook -i inventory playbooks/test_reboot.yml --module-path library --limit redhat -e proceed=yes
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     proceed: false          # gate: set to true via -e proceed=yes to actually reboot
     reboot_timeout: 300
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - proceed is not defined or (proceed | string | lower) in ['true', 'false', 'yes', 'no']
+          - reboot_timeout is defined and reboot_timeout | string is match('^[0-9]+$')
+          - reboot_timeout | int > 0
+        fail_msg: "Invalid input: proceed must be undefined or one of yes/no/true/false (got '{{ proceed | default('undefined') }}'); reboot_timeout must be a positive integer of seconds (got '{{ reboot_timeout | default('undefined') }}'). Nothing was changed."
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    # Every task below uses an argument that fails validation BEFORE any reboot is
+    # attempted; none can reboot the host, so they run ahead of (and independent of)
+    # the confirmation gate.
+    - name: NEG bash.reboot — rejects non-integer reboot_timeout
+      bash.reboot:
+        reboot_timeout: "abc"
+      register: neg_timeout
+      ignore_errors: true
+    - name: NEG ASSERT — non-integer reboot_timeout rejected
+      ansible.builtin.assert:
+        that:
+          - neg_timeout is failed
+          - neg_timeout is not changed
+          - "'reboot_timeout must be a non-negative integer' in neg_timeout.msg"
+        fail_msg: "expected validation failure, got: {{ neg_timeout }}"
+        quiet: true
+
+    - name: NEG bash.reboot — rejects negative pre_reboot_delay
+      bash.reboot:
+        pre_reboot_delay: "-1"
+      register: neg_pre
+      ignore_errors: true
+    - name: NEG ASSERT — negative pre_reboot_delay rejected
+      ansible.builtin.assert:
+        that:
+          - neg_pre is failed
+          - neg_pre is not changed
+          - "'pre_reboot_delay must be a non-negative integer' in neg_pre.msg"
+        fail_msg: "expected validation failure, got: {{ neg_pre }}"
+        quiet: true
+
+    - name: NEG bash.reboot — rejects non-integer post_reboot_delay
+      bash.reboot:
+        post_reboot_delay: "1.5"
+      register: neg_post
+      ignore_errors: true
+    - name: NEG ASSERT — non-integer post_reboot_delay rejected
+      ansible.builtin.assert:
+        that:
+          - neg_post is failed
+          - neg_post is not changed
+          - "'post_reboot_delay must be a non-negative integer' in neg_post.msg"
+        fail_msg: "expected validation failure, got: {{ neg_post }}"
+        quiet: true
+
+    - name: NEG bash.reboot — rejects non-boolean reboot
+      bash.reboot:
+        reboot: "maybe"
+      register: neg_bool
+      ignore_errors: true
+    - name: NEG ASSERT — non-boolean reboot rejected
+      ansible.builtin.assert:
+        that:
+          - neg_bool is failed
+          - neg_bool is not changed
+          - "'reboot must be a boolean' in neg_bool.msg"
+        fail_msg: "expected validation failure, got: {{ neg_bool }}"
+        quiet: true
+
+    - name: NEG bash.reboot — rejects bad use_sudo
+      bash.reboot:
+        use_sudo: "maybe"
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+
+    - name: NEG bash.reboot — rejects multi-line msg
+      bash.reboot:
+        msg: "line1\nline2"
+      register: neg_msg
+      ignore_errors: true
+    - name: NEG ASSERT — multi-line msg rejected
+      ansible.builtin.assert:
+        that:
+          - neg_msg is failed
+          - neg_msg is not changed
+          - "'msg must be a single line' in neg_msg.msg"
+        fail_msg: "expected validation failure, got: {{ neg_msg }}"
+        quiet: true
+
+    - name: NEG bash.reboot — rejects unknown parameter
+      bash.reboot:
+        bogus_param: 1
+      register: neg_unknown
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unknown is failed
+          - neg_unknown is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+        quiet: true
+
     - name: PLAN — describe what bash.reboot would do
       ansible.builtin.debug:
         msg: |

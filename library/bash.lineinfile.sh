@@ -163,6 +163,7 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
   printf '"%s"' "$s"
 }
 
@@ -207,6 +208,7 @@ emit_result() {
   out+="}}"
   out+="}"
   printf '%s\n' "$out"
+  [ "$FAILED" = true ] && exit 1
   exit 0
 }
 
@@ -236,24 +238,61 @@ for arg in "$@"; do
     line) LINE="$val" ;;
     regex) REGEX="$val" ;;
     state) STATE="$val" ;;
-    create)
-      case "$val" in 1|yes|true|True|TRUE) CREATE=true ;; *) CREATE=false ;; esac ;;
+    create) CREATE="$val" ;;
     use_sudo) USE_SUDO="$val" ;;
   esac
 done
 
-detect_sudo
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+_fail() { FAILED=true; MSG="$1"; emit_result; }
+_nl=$'\n'
 
-# ---- Validate ----
-if [ -z "$PATH_" ]; then
-  FAILED=true; MSG="Parameter 'path' is required."; emit_result
-fi
+_unknown=""
+for _a in "$@"; do
+  case "${_a%%=*}" in
+    path|line|regex|state|create|use_sudo) ;;
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+
+[ -n "$PATH_" ] || _fail "path is required"
+[[ "$PATH_" == /* ]] || _fail "path must be an absolute path; got '$PATH_'"
+[[ "$PATH_" != *"$_nl"* ]] || _fail "path must be a single line without newlines"
 
 case "$STATE" in
   present|absent) ;;
   "") STATE="present" ;;
-  *) FAILED=true; MSG="Invalid state: $STATE (expected present|absent)."; emit_result ;;
+  *) _fail "state must be one of: present, absent; got '$STATE'" ;;
 esac
+
+if [ -n "$CREATE" ]; then
+  _n="$(_norm_bool "$CREATE")"
+  [ "$_n" != INVALID ] || _fail "create must be a boolean (true/false/yes/no); got '$CREATE'"
+  CREATE="$_n"
+else
+  CREATE=false
+fi
+
+[[ "$LINE" != *"$_nl"* ]] || _fail "line must be a single line without newlines"
+[[ "$REGEX" != *"$_nl"* ]] || _fail "regex must be a single line without newlines"
+
+if [ "$STATE" = present ] && [ -z "$LINE" ]; then
+  _fail "line is required when state=present"
+fi
+if [ "$STATE" = absent ] && [ -z "$LINE" ] && [ -z "$REGEX" ]; then
+  _fail "one of line, regex is required when state=absent"
+fi
+
+case "${USE_SUDO,,}" in
+  auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
+  yes) USE_SUDO=true ;;
+  no) USE_SUDO=false ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'" ;;
+esac
+
+detect_sudo
 
 if [ ! -f "$PATH_" ]; then
   if [ "$CREATE" = "true" ]; then

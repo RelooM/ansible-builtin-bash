@@ -746,28 +746,106 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# ---- Validate ----
-if [ -z "$name" ]; then
-  FAILED=true
-  MSG="name is required"
-  emit_result
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+_vfail() { FAILED=true; MSG="$1"; emit_result; }
+# Last value given for a key in the raw args ("" if absent)
+_argv() {
+  local k="$1" a v=""
+  for a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+    case "$a" in "$k="*) v="${a#*=}" ;; esac
+  done
+  printf '%s' "$v"
+}
+
+_unknown=()
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  case "${_a%%=*}" in
+    name|state|types|uris|suites|components|signed_by|architectures|enabled|mode|use_sudo) ;;
+    acquire_by_hash|acquire_check_date|acquire_check_valid_until|acquire_date_max_future) ;;
+    acquire_pdiffs|acquire_languages|acquire_allow_insecure|acquire_allow_weak) ;;
+    acquire_allow_downgrade_to_insecure) ;;
+    # Documented in docs/bash.deb822_repository.md; accepted, not implemented
+    # (the code only reads the acquire_* spellings above).
+    by_hash|check_date|check_valid_until|date_max_future|pdiffs|languages) ;;
+    allow_insecure|allow_weak|allow_downgrade_to_insecure|exclude|include) ;;
+    _ansible_*) ;;
+    *) _unknown+=("${_a%%=*}") ;;
+  esac
+done
+if [ ${#_unknown[@]} -gt 0 ]; then
+  _u="${_unknown[*]}"
+  _vfail "Unsupported parameter(s): ${_u// /, }"
 fi
 
-validate_state "$state"
-validate_use_sudo "$use_sudo"
-[ "$state" = "present" ] && validate_types "${types[@]}"
-[ "$mode" != "0644" ] && validate_mode "$mode"
+[ -n "$name" ] || _vfail "name is required"
+[[ "$name" =~ ^[A-Za-z0-9._+-]+$ ]] || _vfail "name must be letters, digits, '.', '_', '+' or '-' only; got '$name'"
 
-if [ "$state" = "present" ] && [ ${#uris[@]} -eq 0 ]; then
-  FAILED=true
-  MSG="uris is required when state=present"
-  emit_result
+case "$state" in
+  present|absent) ;;
+  *) _vfail "state must be one of: present, absent; got '$state'" ;;
+esac
+
+case "${use_sudo,,}" in
+  auto) use_sudo=auto ;;
+  true|yes) use_sudo=true ;;
+  false|no) use_sudo=false ;;
+  *) _vfail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
+
+# Booleans: code-level names (acquire_*, enabled) are normalized in place;
+# documented-but-unimplemented spellings are only checked.
+for _b in enabled acquire_by_hash acquire_check_date acquire_check_valid_until acquire_pdiffs \
+          acquire_allow_insecure acquire_allow_weak acquire_allow_downgrade_to_insecure; do
+  _v="${!_b}"
+  [ -z "$_v" ] && continue
+  _n="$(_norm_bool "$_v")"
+  [ "$_n" = INVALID ] && _vfail "$_b must be a boolean (true/false/yes/no); got '$_v'"
+  printf -v "$_b" '%s' "$_n"
+done
+for _b in by_hash check_date check_valid_until pdiffs allow_insecure allow_weak allow_downgrade_to_insecure; do
+  _v="$(_argv "$_b")"
+  [ -z "$_v" ] && continue
+  [ "$(_norm_bool "$_v")" = INVALID ] && _vfail "$_b must be a boolean (true/false/yes/no); got '$_v'"
+done
+
+for _i in acquire_date_max_future date_max_future; do
+  if [ "$_i" = date_max_future ]; then _v="$(_argv date_max_future)"; else _v="${!_i}"; fi
+  [ -z "$_v" ] && continue
+  [[ "$_v" =~ ^[0-9]+$ ]] || _vfail "$_i must be a non-negative integer; got '$_v'"
+  [ "$_i" = date_max_future ] || acquire_date_max_future="$((10#$_v))"
+done
+
+[[ "$mode" =~ ^0?[0-7]{3,4}$ ]] || _vfail "mode must be an octal file mode such as 0644; got '$mode'"
+
+if [[ "$acquire_languages" == *$'\n'* ]]; then
+  _vfail "acquire_languages must be a single-line comma-separated list; got a value with a newline"
 fi
-if [ "$state" = "present" ] && [ ${#suites[@]} -eq 0 ]; then
-  FAILED=true
-  MSG="suites is required when state=present"
-  emit_result
+
+if [ "$state" = "present" ]; then
+  for _t in ${types[@]+"${types[@]}"}; do
+    case "$_t" in
+      deb|deb-src) ;;
+      *) _vfail "types must be one of: deb, deb-src; got '$_t'" ;;
+    esac
+  done
+  [ ${#uris[@]} -gt 0 ] || _vfail "uris is required when state=present"
+  [ ${#suites[@]} -gt 0 ] || _vfail "suites is required when state=present"
 fi
+for _e in ${uris[@]+"${uris[@]}"}; do
+  if ! [[ "$_e" =~ ^[a-z+]+://[^[:space:]]+$ ]] && ! [[ "$_e" == /* && ! "$_e" =~ [[:space:]] ]]; then
+    _vfail "uris must be URLs like scheme://host/path or absolute paths; got '$_e'"
+  fi
+done
+for _e in ${suites[@]+"${suites[@]}"}; do
+  [[ "$_e" =~ ^[^[:space:]]+$ ]] || _vfail "suites must be names without whitespace; got '$_e'"
+done
+for _e in ${components[@]+"${components[@]}"}; do
+  [[ "$_e" =~ ^[^[:space:]]+$ ]] || _vfail "components must be names without whitespace; got '$_e'"
+done
+for _e in ${architectures[@]+"${architectures[@]}"}; do
+  [[ "$_e" =~ ^[^[:space:]]+$ ]] || _vfail "architectures must be names without whitespace; got '$_e'"
+done
 
 # ---- Detect sudo ----
 detect_sudo

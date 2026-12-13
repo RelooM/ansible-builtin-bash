@@ -5,11 +5,93 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_timezone.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     test_tz: UTC
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - test_tz is defined and test_tz is string and test_tz | length > 0
+          - test_tz is match('^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$')
+        fail_msg: "Invalid input: test_tz must be a tz database name like UTC or Europe/Berlin, matching ^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$ (got '{{ test_tz | default('undefined') }}'). Nothing was changed."
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+
+    - name: NEG bash.timezone — rejects missing name
+      bash.timezone:
+      register: neg_name
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_name is failed
+          - neg_name is not changed
+          - "'name is required' in neg_name.msg"
+        fail_msg: "expected validation failure, got: {{ neg_name }}"
+        quiet: true
+
+    - name: NEG bash.timezone — rejects invalid characters in name
+      bash.timezone:
+        name: "Bad Zone"
+      register: neg_chars
+      ignore_errors: true
+    - name: NEG ASSERT — invalid characters in name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_chars is failed
+          - neg_chars is not changed
+          - "'name must be a timezone name' in neg_chars.msg"
+        fail_msg: "expected validation failure, got: {{ neg_chars }}"
+        quiet: true
+
+    - name: NEG bash.timezone — rejects path traversal in name
+      bash.timezone:
+        name: ../etc/passwd
+      register: neg_dots
+      ignore_errors: true
+    - name: NEG ASSERT — path traversal in name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_dots is failed
+          - neg_dots is not changed
+          - "'name must be a timezone name' in neg_dots.msg"
+        fail_msg: "expected validation failure, got: {{ neg_dots }}"
+        quiet: true
+
+    - name: NEG bash.timezone — rejects bad use_sudo
+      bash.timezone:
+        name: UTC
+        use_sudo: maybe
+      register: neg_sudo
+      ignore_errors: true
+    - name: NEG ASSERT — bad use_sudo rejected
+      ansible.builtin.assert:
+        that:
+          - neg_sudo is failed
+          - neg_sudo is not changed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
+        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+        quiet: true
+
+    - name: NEG bash.timezone — rejects unknown parameter
+      bash.timezone:
+        name: UTC
+        bogus_param: 1
+      register: neg_unknown
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_unknown is failed
+          - neg_unknown is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
+        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+        quiet: true
+
     - name: Capture current timezone
       ansible.builtin.command: timedatectl show --property=Timezone --value
       register: tz_cur

@@ -616,40 +616,43 @@ while [ $# -gt 0 ]; do
       deb="${1#*=}"
       ;;
     purge=*)
-      purge="$(parse_bool "${1#*=}")"
+      purge="${1#*=}"
       ;;
     only_upgrade=*)
-      only_upgrade="$(parse_bool "${1#*=}")"
+      only_upgrade="${1#*=}"
       ;;
     force_apt_get=*)
-      force_apt_get="$(parse_bool "${1#*=}")"
+      force_apt_get="${1#*=}"
       ;;
     default_release=*)
       default_release="${1#*=}"
       ;;
     install_recommends=*)
-      install_recommends="$(parse_bool "${1#*=}")"
+      install_recommends="${1#*=}"
       ;;
     allow_unauthenticated=*)
-      allow_unauthenticated="$(parse_bool "${1#*=}")"
+      allow_unauthenticated="${1#*=}"
       ;;
     allow_downgrade=*)
-      allow_downgrade="$(parse_bool "${1#*=}")"
+      allow_downgrade="${1#*=}"
       ;;
     allow_change_held_packages=*)
-      allow_change_held_packages="$(parse_bool "${1#*=}")"
+      allow_change_held_packages="${1#*=}"
       ;;
     dpkg_options=*)
       dpkg_options="${1#*=}"
       ;;
     fail_on_autoremove=*)
-      fail_on_autoremove="$(parse_bool "${1#*=}")"
+      fail_on_autoremove="${1#*=}"
       ;;
     lock_timeout=*)
       lock_timeout="${1#*=}"
       ;;
     policy_rc_d=*)
       policy_rc_d="${1#*=}"
+      ;;
+    autoremove=*)
+      autoremove="${1#*=}"
       ;;
     use_sudo=*)
       use_sudo="${1#*=}"
@@ -668,30 +671,76 @@ if [ ${#pkgs[@]} -gt 0 ]; then
   done
 fi
 
-# ---- Validate state ----
+# ---- Validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
+_vfail() {
+  # Blank numeric fields so the failure JSON stays well-formed.
+  cache_valid_time=""; lock_timeout=60; policy_rc_d=""
+  FAILED=true; MSG="$1"; emit_result
+}
+
+_unknown=()
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  case "${_a%%=*}" in
+    name|pkg|state|update_cache|cache_valid_time|upgrade|deb|autoremove|purge|only_upgrade) ;;
+    force_apt_get|default_release|install_recommends|allow_unauthenticated|allow_downgrade) ;;
+    allow_change_held_packages|dpkg_options|fail_on_autoremove|lock_timeout|policy_rc_d|use_sudo) ;;
+    _ansible_*) ;;
+    *) _unknown+=("${_a%%=*}") ;;
+  esac
+done
+if [ ${#_unknown[@]} -gt 0 ]; then
+  _u="${_unknown[*]}"
+  _vfail "Unsupported parameter(s): ${_u// /, }"
+fi
+
 case "$state" in
   present|absent|latest) ;;
-  *)
-    FAILED=true
-    MSG="Invalid state '$state'. Valid states: present, absent, latest"
-    emit_result
-    ;;
+  *) _vfail "state must be one of: present, absent, latest; got '$state'" ;;
 esac
 
-# ---- Validate use_sudo ----
 case "$use_sudo" in
   auto|true|false) ;;
-  *)
-    FAILED=true
-    MSG="Invalid use_sudo '$use_sudo'. Valid values: auto, true, false"
-    emit_result
-    ;;
+  yes) use_sudo=true ;;
+  no) use_sudo=false ;;
+  *) _vfail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
 esac
 
-if [ "$state" = "present" ] && [ ${#names[@]} -eq 0 ] && [ -z "$deb" ] && [ "$update_cache" = false ] && [ -z "$upgrade" ]; then
-  FAILED=true
-  MSG="Either 'name', 'deb', 'update_cache' or 'upgrade' is required."
-  emit_result
+for _b in update_cache autoremove purge only_upgrade force_apt_get install_recommends \
+          allow_unauthenticated allow_downgrade allow_change_held_packages fail_on_autoremove; do
+  _v="${!_b}"
+  [ -z "$_v" ] && continue
+  _n="$(_norm_bool "$_v")"
+  [ "$_n" = INVALID ] && _vfail "$_b must be a boolean (true/false/yes/no); got '$_v'"
+  printf -v "$_b" '%s' "$_n"
+done
+
+for _i in cache_valid_time lock_timeout policy_rc_d; do
+  _v="${!_i}"
+  [ -z "$_v" ] && continue
+  [[ "$_v" =~ ^[0-9]+$ ]] || _vfail "$_i must be a non-negative integer; got '$_v'"
+  printf -v "$_i" '%s' "$((10#$_v))"
+done
+
+if [ -n "$upgrade" ]; then
+  case "$upgrade" in
+    yes|safe|full|dist|true) ;;
+    *) _vfail "upgrade must be one of: yes, safe, full, dist, true; got '$upgrade'" ;;
+  esac
+fi
+
+if [ -n "$deb" ] && [[ "$deb" != /* ]]; then
+  _vfail "deb must be an absolute path; got '$deb'"
+fi
+
+for _p in ${names[@]+"${names[@]}"}; do
+  if [ -z "$_p" ] || [[ "$_p" =~ [[:space:]] ]]; then
+    _vfail "name must be a package name without whitespace; got '$_p'"
+  fi
+done
+
+if [ "$state" = "present" ] && [ ${#names[@]} -eq 0 ] && [ -z "$deb" ] && [ "$update_cache" != true ] && [ -z "$upgrade" ]; then
+  _vfail "one of name, deb, update_cache, upgrade is required"
 fi
 
 # ---- Detect backend + sudo ----

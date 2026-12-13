@@ -166,3 +166,16 @@ If no changes are needed, the module returns `changed: false` with `msg: "Nothin
 ## Boolean Value Parsing
 
 All boolean parameters accept: `1`/`yes`/`true`/`True`/`TRUE` (case-insensitive) for `true`, and `0`/`no`/`false`/`False`/`FALSE` for `false`.
+
+## Input validation
+
+Input is validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true`, exit code 1 and a clear `msg`. Unknown parameters are rejected (`Unsupported parameter(s): ...`). Boolean parameters accept `true/false/yes/no` (also `on/off/1/0`).
+
+- `name` is required and must match `^[A-Za-z_][A-Za-z0-9_.-]*\$?$`.
+- `state` must be `present` or `absent`.
+- `uid` and a numeric `group` must be integers between 0 and 4294967294; `uid_range` must be `N-M` (min <= max) or a single number.
+- `non_unique` requires `uid`.
+- `group` is a group name or GID; `groups` is a comma-separated list of group names (or GIDs) with no empty items.
+- `home`, `shell` and `skeleton` must be absolute paths; `comment` must be a single line without `:`; `password` must be a single line.
+- Booleans: `system`, `non_unique`, `create_home`, `move_home`, `remove`, `force`, `append`.
+- `use_sudo` must be one of `auto`, `true`, `false`, `yes`, `no`.

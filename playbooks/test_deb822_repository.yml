@@ -6,11 +6,178 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_deb822_repository.yml --module-path library --limit debian
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: debian
   gather_facts: true
   vars:
     repo_name: bashmods-test
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - repo_name is defined and repo_name | string | length > 0
+          - repo_name is string
+          - repo_name is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+          - repo_name | length <= 60
+        fail_msg: "repo_name must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ and be at most 60 characters (used as a .sources file name; '-off' is appended)"
+        quiet: true
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.deb822_repository — rejects bad state
+      bash.deb822_repository:
+        name: nonexistent-neg-test
+        uris: ["http://example.invalid/debian"]
+        suites: [stable]
+        state: bogus
+      register: neg_0
+      ignore_errors: true
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0 is failed
+          - neg_0 is not changed
+          - "'state must be one of:' in neg_0.msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects missing name
+      bash.deb822_repository:
+        uris: ["http://example.invalid/debian"]
+        suites: [stable]
+      register: neg_1
+      ignore_errors: true
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'name is required' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects bad name
+      bash.deb822_repository:
+        name: "bad/name"
+        uris: ["http://example.invalid/debian"]
+        suites: [stable]
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — bad name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2 is failed
+          - neg_2 is not changed
+          - "'name must be' in neg_2.msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects bad type
+      bash.deb822_repository:
+        name: nonexistent-neg-test
+        uris: ["http://example.invalid/debian"]
+        suites: [stable]
+        types: [bogus]
+      register: neg_3
+      ignore_errors: true
+    - name: NEG ASSERT — bad type rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'types must be one of:' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects missing uris
+      bash.deb822_repository:
+        name: nonexistent-neg-test
+        suites: [stable]
+      register: neg_4
+      ignore_errors: true
+    - name: NEG ASSERT — missing uris rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'uris is required when state=present' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects bad uri
+      bash.deb822_repository:
+        name: nonexistent-neg-test
+        uris: ["not-a-uri"]
+        suites: [stable]
+      register: neg_5
+      ignore_errors: true
+    - name: NEG ASSERT — bad uri rejected
+      ansible.builtin.assert:
+        that:
+          - neg_5 is failed
+          - neg_5 is not changed
+          - "'uris must be' in neg_5.msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects bad mode
+      bash.deb822_repository:
+        name: nonexistent-neg-test
+        uris: ["http://example.invalid/debian"]
+        suites: [stable]
+        mode: "999"
+      register: neg_6
+      ignore_errors: true
+    - name: NEG ASSERT — bad mode rejected
+      ansible.builtin.assert:
+        that:
+          - neg_6 is failed
+          - neg_6 is not changed
+          - "'mode must be an octal' in neg_6.msg"
+        fail_msg: "expected validation failure, got: {{ neg_6 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects bad boolean
+      bash.deb822_repository:
+        name: nonexistent-neg-test
+        uris: ["http://example.invalid/debian"]
+        suites: [stable]
+        enabled: maybe
+      register: neg_7
+      ignore_errors: true
+    - name: NEG ASSERT — bad boolean rejected
+      ansible.builtin.assert:
+        that:
+          - neg_7 is failed
+          - neg_7 is not changed
+          - "'enabled must be a boolean' in neg_7.msg"
+        fail_msg: "expected validation failure, got: {{ neg_7 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects bad integer
+      bash.deb822_repository:
+        name: nonexistent-neg-test
+        uris: ["http://example.invalid/debian"]
+        suites: [stable]
+        acquire_date_max_future: abc
+      register: neg_8
+      ignore_errors: true
+    - name: NEG ASSERT — bad integer rejected
+      ansible.builtin.assert:
+        that:
+          - neg_8 is failed
+          - neg_8 is not changed
+          - "'acquire_date_max_future must be a non-negative integer' in neg_8.msg"
+        fail_msg: "expected validation failure, got: {{ neg_8 }}"
+        quiet: true
+    - name: NEG bash.deb822_repository — rejects unknown parameter
+      bash.deb822_repository:
+        name: nonexistent-neg-test
+        uris: ["http://example.invalid/debian"]
+        suites: [stable]
+        bogus_param: 1
+      register: neg_9
+      ignore_errors: true
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_9 is failed
+          - neg_9 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_9.msg"
+        fail_msg: "expected validation failure, got: {{ neg_9 }}"
+        quiet: true
+
     - name: bash.deb822_repository — create enabled repo (run1, expect changed)
       bash.deb822_repository:
         name: "{{ repo_name }}"

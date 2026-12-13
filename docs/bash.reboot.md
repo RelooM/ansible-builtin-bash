@@ -122,3 +122,12 @@ deploy ALL=(root) NOPASSWD: /sbin/reboot, /sbin/shutdown -r *
     - name: Reboot server
       bash.reboot:
 ```
+
+## Input validation
+
+Inputs are validated before any `reboot` or `sudo` call. A failure returns `failed: true` with a message and exit code 1:
+
+- Unknown parameters: `Unsupported parameter(s): <names>`.
+- `reboot_timeout`, `pre_reboot_delay`, `post_reboot_delay`, `connect_timeout`, `boot_time` must be non-negative integers.
+- `reboot` and `only_if_reboot_required` must be booleans (`true/false/yes/no`).
+- `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`; `msg` must not contain a newline.

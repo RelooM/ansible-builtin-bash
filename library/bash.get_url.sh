@@ -147,11 +147,6 @@ _get() {
 # world-writable dest (e.g. /tmp) where root-curl cannot write their temp file.
 USE_SUDO="$(_get use_sudo)"
 USE_SUDO="${USE_SUDO:-auto}"
-case "${USE_SUDO,,}" in
-  no|false|0) USE_SUDO=no ;;
-  yes|true|1) USE_SUDO=yes ;;
-  *) USE_SUDO=auto ;;
-esac
 
 run() {
   if [[ "$USE_SUDO" == "no" ]]; then
@@ -166,12 +161,67 @@ run() {
 URL="$(_get url)"
 DEST="$(_get dest)"
 CHECKSUM="$(_get checksum)"
-MODE="$(_get mode)"; MODE="${MODE:-0644}"
-TMP_DEST="$(_get tmp_dest)"; TMP_DEST="${TMP_DEST:-${TMPDIR:-/tmp}}"
+MODE="$(_get mode)"
+TMP_DEST="$(_get tmp_dest)"
 
-if [[ -z "$URL" || -z "$DEST" ]]; then
-  echo "{\"failed\":true,\"msg\":\"url and dest are required\"}"; exit 1
+# ---- Validate input (before any host access) ----
+_fail() {
+  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
+  printf '{"failed":true,"msg":"%s"}\n' "$m"; exit 1
+}
+
+_jesc() {
+  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
+  printf '%s' "$m"
+}
+
+_unknown=""
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  case "${_a%%=*}" in
+    url|dest|checksum|mode|tmp_dest|use_sudo) ;;
+    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+  esac
+done
+if [ -n "$ARGS_JSON" ]; then
+  while IFS= read -r _k; do
+    _k="${_k#[\{,]}"; _k="${_k#"${_k%%[![:space:]]*}"}"; _k="${_k%%\"[[:space:]]*:}"; _k="${_k%:}"; _k="${_k//\"/}"; _k="${_k%%[[:space:]]*}"
+    case "$_k" in
+      url|dest|checksum|mode|tmp_dest|use_sudo) ;;
+      *) _unknown+="${_unknown:+, }$_k" ;;
+    esac
+  done < <(printf '%s' "$ARGS_JSON" | tr '\n\r\t' '   ' | grep -oE '[{,][[:space:]]*"[A-Za-z0-9_-]+"[[:space:]]*:' || true)
 fi
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+
+[ -n "$URL" ] || _fail "url is required"
+[ -n "$DEST" ] || _fail "dest is required"
+
+[[ "$URL" =~ ^(https?|ftp|file)://[^[:space:]]+$ ]] || _fail "url must be an http(s), ftp or file URL without whitespace; got '$URL'"
+[[ "$DEST" == /* && "$DEST" != *$'\n'* ]] || _fail "dest must be an absolute single-line path; got '$DEST'"
+
+if [ -n "$CHECKSUM" ]; then
+  if [[ "$CHECKSUM" =~ ^(sha512|sha384|sha256|sha224|sha1|md5):[0-9A-Fa-f]+$ ]]; then
+    _calgo="${CHECKSUM%%:*}"; _chex="${CHECKSUM#*:}"
+    case "$_calgo" in sha512) _clen=128 ;; sha384) _clen=96 ;; sha256) _clen=64 ;; sha224) _clen=56 ;; sha1) _clen=40 ;; md5) _clen=32 ;; esac
+    [ "${#_chex}" -eq "$_clen" ] || _fail "checksum must be <algo>:<hex> with $_clen hex digits for $_calgo; got '$CHECKSUM'"
+    CHECKSUM="${_calgo}:${_chex,,}"  # sums print lowercase hex; compare case-insensitively
+  else
+    _fail "checksum must be <algo>:<hex> with algo one of sha512, sha384, sha256, sha224, sha1, md5; got '$CHECKSUM'"
+  fi
+fi
+
+[ -z "$MODE" ] || [[ "$MODE" =~ ^0?[0-7]{3,4}$ ]] || _fail "mode must be an octal file mode such as 0644; got '$MODE'"
+[ -z "$TMP_DEST" ] || [[ "$TMP_DEST" == /* && "$TMP_DEST" != *$'\n'* ]] || _fail "tmp_dest must be an absolute single-line path; got '$TMP_DEST'"
+
+case "${USE_SUDO,,}" in
+  no|false|0) USE_SUDO=no ;;
+  yes|true|1) USE_SUDO=yes ;;
+  auto) USE_SUDO=auto ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'" ;;
+esac
+
+MODE="${MODE:-0644}"
+TMP_DEST="${TMP_DEST:-${TMPDIR:-/tmp}}"
 
 need_download=true
 if [[ -f "$DEST" ]]; then
@@ -205,5 +255,5 @@ elif [[ "$need_download" == true ]]; then
 fi
 
 cat <<JSON
-{"changed": $need_download, "invocation": {"args": {"url": "$URL", "dest": "$DEST", "checksum": "$CHECKSUM", "mode": "$MODE"}}, "dest": "$DEST", "checksum": "$CHECKSUM", "checksum_verified": $([[ -n "$CHECKSUM" ]] && echo true || echo false)}
+{"changed": $need_download, "invocation": {"args": {"url": "$(_jesc "$URL")", "dest": "$(_jesc "$DEST")", "checksum": "$(_jesc "$CHECKSUM")", "mode": "$(_jesc "$MODE")"}}, "dest": "$(_jesc "$DEST")", "checksum": "$(_jesc "$CHECKSUM")", "checksum_verified": $([[ -n "$CHECKSUM" ]] && echo true || echo false)}
 JSON

@@ -384,7 +384,6 @@ validate_use_sudo() {
 }
 
 # ---- Main: parse arguments ----
-PARSE_ERROR=""
 while [ $# -gt 0 ]; do
   case "$1" in
     name=*)
@@ -406,33 +405,77 @@ while [ $# -gt 0 ]; do
       use_sudo="${1#*=}"
       ;;
     *)
-      PARSE_ERROR="${PARSE_ERROR}Unknown parameter: ${1%%=*}; "
+      # Unknown parameter: rejected by the allow-list in the validation block
       ;;
   esac
   shift
 done
 
-# ---- Detect sudo ----
-detect_sudo
+# ---- Validate input (before any host access) ----
+_vfail() { FAILED=true; MSG="$1"; emit_result; }
 
-# ---- Validate force parameter if provided (applies to both modes) ----
+_unknown=()
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  case "${_a%%=*}" in
+    name|selection|state|deb|force|use_sudo|_ansible_*) ;;
+    *) _unknown+=("${_a%%=*}") ;;
+  esac
+done
+if [ ${#_unknown[@]} -gt 0 ]; then
+  _u="${_unknown[*]}"
+  _vfail "Unsupported parameter(s): ${_u// /, }"
+fi
+
+case "$state" in
+  present|absent) ;;
+  *) _vfail "state must be one of: present, absent; got '$state'" ;;
+esac
+
+case "${use_sudo,,}" in
+  auto) use_sudo=auto ;;
+  true|yes) use_sudo=true ;;
+  false|no) use_sudo=false ;;
+  *) _vfail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
+
+if [ -n "$selection" ]; then
+  case "$selection" in
+    install|hold|deinstall|purge) ;;
+    *) _vfail "selection must be one of: install, hold, deinstall, purge; got '$selection'" ;;
+  esac
+fi
+
+if [ -n "$deb" ] && [ -n "$selection" ]; then
+  _vfail "deb and selection are mutually exclusive"
+fi
+
+if [ -n "$deb" ] && [[ "$deb" != /* ]]; then
+  _vfail "deb must be an absolute path; got '$deb'"
+fi
+
+if [ -n "$name" ] && [[ "$name" =~ [[:space:]] ]]; then
+  _vfail "name must be a package name without whitespace; got '$name'"
+fi
+
+if [ -z "$deb" ]; then
+  [ -n "$name" ] || _vfail "name is required when deb is not set"
+  [ -n "$selection" ] || _vfail "selection is required when deb is not set"
+fi
+
+# force: comma-separated list of dpkg force-* options
+_force_ok="force-confold force-confnew force-confdef force-confmiss force-architecture force-depends force-depends-version force-overwrite force-overwrite-dir force-overwrite-diverted force-bad-path force-bad-verify force-triggers force-configure-any force-remove-reinstreq force-all"
 if [ -n "$force" ]; then
-  # Basic validation - dpkg force options (comma-separated)
   IFS=',' read -ra FORCE_OPTS <<< "$force"
   for opt in "${FORCE_OPTS[@]}"; do
-    case "$opt" in
-      force-confold|force-confnew|force-confdef|force-confmiss|force-architecture|force-depends|force-depends-version|force-overwrite|force-overwrite-dir|force-overwrite-diverted|force-bad-path|force-bad-verify|force-triggers|force-configure-any|force-remove-reinstreq|force-all) ;;
-      *)
-        FAILED=true
-        MSG="Invalid force option: $opt. Valid options: force-confold, force-confnew, force-confdef, force-confmiss, force-architecture, force-depends, force-depends-version, force-overwrite, force-overwrite-dir, force-overwrite-diverted, force-bad-path, force-bad-verify, force-triggers, force-configure-any, force-remove-reinstreq, force-all"
-        emit_result
-        ;;
+    case " $_force_ok " in
+      *" $opt "*) [[ "$opt" =~ [[:space:]] ]] && _vfail "force must be one of: ${_force_ok// /, }; got '$opt'" ;;
+      *) _vfail "force must be one of: ${_force_ok// /, }; got '$opt'" ;;
     esac
   done
 fi
 
-# ---- Validate parameters ----
-[ -z "$PARSE_ERROR" ] || { FAILED=true; MSG="$PARSE_ERROR"; emit_result; }
+# ---- Detect sudo ----
+detect_sudo
 
 # Mode detection: deb file mode vs selection mode
 if [ -n "$deb" ]; then

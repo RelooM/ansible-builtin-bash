@@ -6,6 +6,7 @@
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_known_hosts.yml --module-path library
+# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
@@ -13,12 +14,143 @@
     kh_host: example.bashmods.test
     kh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGNOREME000000000000000000000000000000 bashmods-test"
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - moddir is defined and moddir | string | length > 0
+          - moddir is string
+          - moddir is match('^/(var/)?tmp/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
+          - "'..' not in moddir"
+          - kh_host is defined and kh_host | string | length > 0
+          - kh_host is string
+          - kh_host | length <= 253
+          - kh_host is match('^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$')
+          - kh_key is defined and kh_key | string | length > 0
+          - kh_key is string
+          - kh_key is match('^(ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh[.]com|sk-ecdsa-sha2-nistp256@openssh[.]com) [A-Za-z0-9+/=]+( [A-Za-z0-9@._ -]+)?$')
+        fail_msg: "moddir must be an absolute path under /tmp or /var/tmp (no '..'; it is deleted at cleanup); kh_host must be an RFC 1123 hostname (max 253 chars); kh_key must be an OpenSSH public key line '<type> <base64> [comment]' without quotes or backslashes"
+        quiet: true
+
     - name: Ship library/ to target
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../library/"
         dest: "{{ moddir }}/"
         mode: "0755"
       become: false
+
+    # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.known_hosts — rejects bad state
+      ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
+      environment:
+        ARGS_JSON: '{"name": "nonexistent-neg-test", "key": "{{ kh_key }}", "state": "bogus"}'
+      register: neg_0
+      failed_when: false
+    - name: NEG ASSERT — bad state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_0.rc != 0
+          - (neg_0.stdout | from_json).failed | bool
+          - "'state must be one of:' in (neg_0.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_0 }}"
+        quiet: true
+    - name: NEG bash.known_hosts — rejects missing name
+      ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
+      environment:
+        ARGS_JSON: '{"key": "{{ kh_key }}"}'
+      register: neg_1
+      failed_when: false
+    - name: NEG ASSERT — missing name rejected
+      ansible.builtin.assert:
+        that:
+          - neg_1.rc != 0
+          - (neg_1.stdout | from_json).failed | bool
+          - "'name is required' in (neg_1.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+    - name: NEG bash.known_hosts — rejects missing key for state=present
+      ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
+      environment:
+        ARGS_JSON: '{"name": "nonexistent-neg-test"}'
+      register: neg_2
+      failed_when: false
+    - name: NEG ASSERT — missing key for state=present rejected
+      ansible.builtin.assert:
+        that:
+          - neg_2.rc != 0
+          - (neg_2.stdout | from_json).failed | bool
+          - "'key is required when state=present' in (neg_2.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_2 }}"
+        quiet: true
+    - name: NEG bash.known_hosts — rejects bad boolean
+      ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
+      environment:
+        ARGS_JSON: '{"name": "nonexistent-neg-test", "key": "{{ kh_key }}", "hash_host": "maybe"}'
+      register: neg_3
+      failed_when: false
+    - name: NEG ASSERT — bad boolean rejected
+      ansible.builtin.assert:
+        that:
+          - neg_3.rc != 0
+          - (neg_3.stdout | from_json).failed | bool
+          - "'hash_host must be a boolean' in (neg_3.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
+        quiet: true
+    - name: NEG bash.known_hosts — rejects relative path
+      ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
+      environment:
+        ARGS_JSON: '{"name": "nonexistent-neg-test", "key": "{{ kh_key }}", "path": "relative/known_hosts"}'
+      register: neg_4
+      failed_when: false
+    - name: NEG ASSERT — relative path rejected
+      ansible.builtin.assert:
+        that:
+          - neg_4.rc != 0
+          - (neg_4.stdout | from_json).failed | bool
+          - "'path must be an absolute path' in (neg_4.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
+        quiet: true
+    - name: NEG bash.known_hosts — rejects malformed key
+      ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
+      environment:
+        ARGS_JSON: '{"name": "nonexistent-neg-test", "key": "not a valid key!"}'
+      register: neg_5
+      failed_when: false
+    - name: NEG ASSERT — malformed key rejected
+      ansible.builtin.assert:
+        that:
+          - neg_5.rc != 0
+          - (neg_5.stdout | from_json).failed | bool
+          - "'key must be an OpenSSH public key' in (neg_5.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+        quiet: true
+    - name: NEG bash.known_hosts — rejects name with whitespace
+      ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
+      environment:
+        ARGS_JSON: '{"name": "bad name", "key": "{{ kh_key }}"}'
+      register: neg_6
+      failed_when: false
+    - name: NEG ASSERT — name with whitespace rejected
+      ansible.builtin.assert:
+        that:
+          - neg_6.rc != 0
+          - (neg_6.stdout | from_json).failed | bool
+          - "'name must be a host name without whitespace' in (neg_6.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_6 }}"
+        quiet: true
+    - name: NEG bash.known_hosts — rejects unknown parameter
+      ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
+      environment:
+        ARGS_JSON: '{"name": "nonexistent-neg-test", "key": "{{ kh_key }}", "bogus_param": "1"}'
+      register: neg_7
+      failed_when: false
+    - name: NEG ASSERT — unknown parameter rejected
+      ansible.builtin.assert:
+        that:
+          - neg_7.rc != 0
+          - (neg_7.stdout | from_json).failed | bool
+          - "'Unsupported parameter(s): bogus_param' in (neg_7.stdout | from_json).msg"
+        fail_msg: "expected validation failure, got: {{ neg_7 }}"
+        quiet: true
 
     - name: bash.known_hosts — add host key (run1, expect changed)
       ansible.builtin.command: /tmp/bashmods/bash.known_hosts.sh
