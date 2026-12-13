@@ -57,7 +57,7 @@ done
 |----------|--------|--------|--------|-----------------|-------|
 | `test_apt.yml` | `bash.apt` | Debian | install (1 + multi), latest, absent + idempotent, `update_cache` | removes test packages (`post_tasks`) | `--limit debian`; `pre_tasks` ensure a clean baseline so the first install reports `changed` |
 | `test_deb822_repository.yml` | `bash.deb822_repository` | Debian | create enabled/disabled `.sources`, idempotency | removes both repos (`always`) | `--limit debian` |
-| `test_debconf.yml` | `bash.debconf` | Debian | set boolean selection, idempotency | clears value (`always`) | skipped if `debconf` tooling missing |
+| `test_debconf.yml` | `bash.debconf` | Debian | set boolean selection, idempotency | restores original selection or unregisters the question (`always`) | skipped if `debconf` tooling missing |
 | `test_dpkg.yml` | `bash.dpkg` | Debian | install local `.deb`, idempotency | removes the pkg via its `.deb` (`always`) | downloads sample `.deb` via `bash.get_url`; skips gracefully if mirror differs |
 | `test_dnf.yml` | `bash.dnf` | RHEL | install (1 + multi), latest, `update_cache`, `autoremove`, absent + idempotent | removes test pkgs + `autoremove` (`post_tasks`) | `--limit redhat`; `pre_tasks` ensure a clean baseline so the first install reports `changed` |
 | `test_yum.yml` | `bash.yum` | RHEL | install (1 + multi), latest, `update_cache`, `autoremove`, absent + idempotent | removes test pkgs + `autoremove` (`post_tasks`) | `--limit redhat`; `pre_tasks` ensure a clean baseline so the first install reports `changed`; auto-detects `yum` (EL7) vs `dnf`, dnf-only flags skipped on legacy yum |
@@ -68,9 +68,9 @@ done
 | `test_rpm_key.yml` | `bash.rpm_key` | RHEL | remove missing key (no-op), idempotency | n/a | safe no-op only |
 | `test_group.yml` | `bash.group` | Cross | create, idempotency | removes group (`always`) | |
 | `test_user.yml` | `bash.user` | Cross | create, set password, idempotency | removes user + home (`always`) | generates throwaway pw hash |
-| `test_sysctl.yml` | `bash.sysctl` | Cross | set param, idempotency | removes entry + restores live value (`always`) | |
+| `test_sysctl.yml` | `bash.sysctl` | Cross | set param, idempotency | removes entry + restores live value (`always`); removes 99-ansible.conf only if the test created it | |
 | `test_lineinfile.yml` | `bash.lineinfile` | Cross | present, idempotent, absent | removes temp file (`always`) | |
-| `test_iptables.yml` | `bash.iptables` | Cross | add rule, idempotency | removes rule (`always`) | skipped if `iptables` missing; gate uses a shell `command -v` check with /usr/sbin and /sbin fallbacks (debianutils `which` rejects `-s`); no `comment:` param (unsupported) |
+| `test_iptables.yml` | `bash.iptables` | Cross | add rule, idempotency | removes rule (`always`) | known harmless residue: first run may load the empty filter table (`iptables-save` then shows an empty `*filter` with ACCEPT policies; no rules), kernel modules are not unloaded; skipped if `iptables` missing; gate uses a shell `command -v` check with /usr/sbin and /sbin fallbacks (debianutils `which` rejects `-s`); no `comment:` param (unsupported) |
 | `test_service.yml` | `bash.service` | Cross | start + enable, idempotency | restores original enabled/active state (`always`) | auto-picks `cron`/`cronie`; skips if no `systemctl`; assert requires success + idempotency (not "changed") since cron may already be running |
 | `test_systemd.yml` | `bash.systemd` | Cross | create + enable unit, idempotency | disables + removes unit file (`always`) | skipped if no `systemctl`; creates a harmless `bashmods-test.service` (removed in cleanup); `daemon_reload` only on first run so idempotency holds |
 | `test_timezone.yml` | `bash.timezone` | Cross | set TZ (UTC), idempotency | restores original TZ (`always`) | |

@@ -1,8 +1,9 @@
 ---
 # Test playbook for bash.debconf — sets a low-priority debconf selection for a
-# package, reads it back, then clears it (sets value to empty) in a block/always.
-# The debconf database is mutated for an existing package name only; harmless to
-# the system. Skipped if `debconf-get-selections` is unavailable.
+# package, reads it back, then restores the pre-test state in a block/always
+# (re-applies the original selection, or UNREGISTERs the question if it did not
+# exist before). The debconf database is left byte-identical; harmless to the
+# system. Skipped if `debconf-get-selections` is unavailable.
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_debconf.yml --module-path library --limit debian
@@ -169,40 +170,71 @@
         msg: "debconf tooling not available — skipping bash.debconf tests"
       when: dc_cmd.rc != 0
 
-    - name: bash.debconf — set selection to false (run1, expect changed)
-      bash.debconf:
-        name: "{{ dc_pkg }}"
-        question: "{{ dc_key }}"
-        vtype: boolean
-        value: "false"
-        state: present
-      register: dc_r1
-      when: dc_cmd.rc == 0
-
-    - name: bash.debconf — set selection to false (idempotent)
-      bash.debconf:
-        name: "{{ dc_pkg }}"
-        question: "{{ dc_key }}"
-        vtype: boolean
-        value: "false"
-        state: present
-      register: dc_r2
-      when: dc_cmd.rc == 0
-
-    - name: ASSERT — set changed on first run, idempotent after
-      ansible.builtin.assert:
-        that:
-          - dc_r1 is changed and dc_r1 is success
-          - dc_r2 is not changed and dc_r2 is success
-        fail_msg: "bash.debconf test failed"
-      when: dc_cmd.rc == 0
-
-    - name: CLEANUP — clear selection (always)
-      bash.debconf:
-        name: "{{ dc_pkg }}"
-        question: "{{ dc_key }}"
-        vtype: boolean
-        value: ""
-        state: present
-      when: dc_cmd.rc == 0
+    - name: Capture original selection of {{ dc_pkg }} {{ dc_key }} (empty if the question did not exist)
+      ansible.builtin.shell: |
+        PATH="$PATH:/usr/sbin:/sbin"
+        debconf-get-selections 2>/dev/null | awk -v p="$PKG" -v k="$KEY" '$1 == p && $2 == k'
+      args:
+        executable: /bin/bash
+      environment:
+        PKG: "{{ dc_pkg }}"
+        KEY: "{{ dc_key }}"
+      become: true
+      register: dc_orig
+      changed_when: false
       failed_when: false
+      when: dc_cmd.rc == 0
+
+    - block:
+        - name: bash.debconf — set selection to false (run1, expect changed)
+          bash.debconf:
+            name: "{{ dc_pkg }}"
+            question: "{{ dc_key }}"
+            vtype: boolean
+            value: "false"
+            state: present
+          register: dc_r1
+
+        - name: bash.debconf — set selection to false (idempotent)
+          bash.debconf:
+            name: "{{ dc_pkg }}"
+            question: "{{ dc_key }}"
+            vtype: boolean
+            value: "false"
+            state: present
+          register: dc_r2
+
+        - name: ASSERT — set changed on first run, idempotent after
+          ansible.builtin.assert:
+            that:
+              - dc_r1 is changed and dc_r1 is success
+              - dc_r2 is not changed and dc_r2 is success
+            fail_msg: "bash.debconf test failed"
+
+      always:
+        # Restore the pre-test state so `debconf-get-selections` is identical
+        # before and after: re-apply the original selection line if the question
+        # existed, otherwise UNREGISTER (delete) the question the test created.
+        - name: CLEANUP — restore original selection, or unregister the question if it did not exist (always)
+          ansible.builtin.shell: |
+            PATH="$PATH:/usr/sbin:/sbin"
+            if [ -n "$ORIG" ]; then
+              printf '%s\n' "$ORIG" | debconf-set-selections
+            else
+              printf 'UNREGISTER %s\n' "$KEY" | debconf-communicate "$PKG" >/dev/null
+            fi
+            # Verify the result: the state must match the captured original.
+            NOW=$(debconf-get-selections 2>/dev/null | awk -v p="$PKG" -v k="$KEY" '$1 == p && $2 == k')
+            if [ "$NOW" != "$ORIG" ]; then
+              echo "CLEANUP MISMATCH: expected [$ORIG] got [$NOW]" >&2
+              exit 1
+            fi
+          args:
+            executable: /bin/bash
+          environment:
+            ORIG: "{{ dc_orig.stdout | default('') }}"
+            PKG: "{{ dc_pkg }}"
+            KEY: "{{ dc_key }}"
+          become: true
+          changed_when: false
+      when: dc_cmd.rc == 0

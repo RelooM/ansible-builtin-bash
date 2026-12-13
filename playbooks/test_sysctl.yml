@@ -154,6 +154,12 @@
       changed_when: false
       failed_when: false
 
+    - name: Record whether the default sysctl config file already exists
+      ansible.builtin.stat:
+        path: /etc/sysctl.d/99-ansible.conf
+      become: true
+      register: sc_file
+
     - block:
         - name: bash.sysctl — set {{ sys_param }}={{ sys_value }} (run1, expect changed)
           bash.sysctl:
@@ -185,18 +191,19 @@
             state: absent
           failed_when: false
 
-        - name: CLEANUP — remove default config file if only the module header is left (always)
+        - name: CLEANUP — remove default config file if the test created it and only the module header is left (always)
           ansible.builtin.shell: |
             f=/etc/sysctl.d/99-ansible.conf
             if [ -f "$f" ] && ! grep -qvE '^[[:space:]]*(#.*)?$' "$f"; then rm -f "$f" && echo removed; fi
           become: true
+          when: not (sc_file.stat.exists | default(true))
           register: sc_rmfile
           changed_when: "'removed' in sc_rmfile.stdout"
           failed_when: false
 
         - name: CLEANUP — restore original live value (always)
-          ansible.builtin.shell: "PATH=\"$PATH:/usr/local/sbin:/usr/sbin:/sbin\" sysctl -w {{ sys_param }}={{ sc_cur.stdout }}"
+          ansible.builtin.shell: "PATH=\"$PATH:/usr/local/sbin:/usr/sbin:/sbin\" sysctl -w {{ (sys_param ~ '=' ~ sc_cur.stdout) | quote }}"
           become: true
-          when: sc_cur.rc == 0 and sc_cur.stdout | length > 0
+          when: sc_cur.rc == 0 and sc_cur.stdout | length > 0 and sc_cur.stdout != sys_value
           changed_when: false
           failed_when: false

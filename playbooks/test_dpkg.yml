@@ -10,7 +10,7 @@
 - hosts: debian
   gather_facts: true
   vars:
-    deb_url: "http://archive.ubuntu.com/ubuntu/pool/universe/h/hello/hello_2.10-2ubuntu4_amd64.deb"
+    deb_url: "http://archive.ubuntu.com/ubuntu/pool/main/h/hello/hello_2.10-2ubuntu4_amd64.deb"
     deb_name: hello
   tasks:
     - name: VALIDATE — check input vars

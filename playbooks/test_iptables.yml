@@ -4,6 +4,14 @@
 # then idempotent), then removes it in a block/always. Non-destructive: uses a
 # harmless LOG-less ACCEPT on a reserved-test port.
 #
+# KNOWN, HARMLESS RESIDUE: on a host where the iptables filter table was not yet
+# loaded, the first iptables call loads the kernel table (and its ip_tables /
+# iptable_filter modules), so `iptables-save` afterwards prints an empty
+# `*filter` table (INPUT/FORWARD/OUTPUT ACCEPT, no rules) where it printed
+# nothing before. No rules remain. This is not reverted: unloading kernel
+# modules is risky (may be in use / affect other firewall tools) and the
+# empty table is behaviourally identical to the unloaded state.
+#
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_iptables.yml --module-path library
 # Requires iptables on the target (skipped if absent).
@@ -280,40 +288,39 @@
         fail_msg: "expected validation failure, got: {{ neg_unk }}"
         quiet: true
 
-    - name: bash.iptables — add test rule (run1, expect changed)
-      bash.iptables:
-        chain: INPUT
-        protocol: tcp
-        destination_port: "{{ test_port }}"
-        jump: ACCEPT
-        state: present
-      register: ipt_r1
-      when: ipt_cmd.rc == 0
+    - block:
+        - name: bash.iptables — add test rule (run1, expect changed)
+          bash.iptables:
+            chain: INPUT
+            protocol: tcp
+            destination_port: "{{ test_port }}"
+            jump: ACCEPT
+            state: present
+          register: ipt_r1
 
-    - name: bash.iptables — add test rule (idempotent)
-      bash.iptables:
-        chain: INPUT
-        protocol: tcp
-        destination_port: "{{ test_port }}"
-        jump: ACCEPT
-        state: present
-      register: ipt_r2
-      when: ipt_cmd.rc == 0
+        - name: bash.iptables — add test rule (idempotent)
+          bash.iptables:
+            chain: INPUT
+            protocol: tcp
+            destination_port: "{{ test_port }}"
+            jump: ACCEPT
+            state: present
+          register: ipt_r2
 
-    - name: ASSERT — rule added (changed) then idempotent
-      ansible.builtin.assert:
-        that:
-          - ipt_r1 is changed and ipt_r1 is success
-          - ipt_r2 is not changed and ipt_r2 is success
-        fail_msg: "bash.iptables test failed"
-      when: ipt_cmd.rc == 0
+        - name: ASSERT — rule added (changed) then idempotent
+          ansible.builtin.assert:
+            that:
+              - ipt_r1 is changed and ipt_r1 is success
+              - ipt_r2 is not changed and ipt_r2 is success
+            fail_msg: "bash.iptables test failed"
 
-    - name: CLEANUP — remove test rule (always)
-      bash.iptables:
-        chain: INPUT
-        protocol: tcp
-        destination_port: "{{ test_port }}"
-        jump: ACCEPT
-        state: absent
+      always:
+        - name: CLEANUP — remove test rule (always)
+          bash.iptables:
+            chain: INPUT
+            protocol: tcp
+            destination_port: "{{ test_port }}"
+            jump: ACCEPT
+            state: absent
+          failed_when: false
       when: ipt_cmd.rc == 0
-      failed_when: false
