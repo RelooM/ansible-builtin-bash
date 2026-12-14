@@ -1,6 +1,16 @@
-# bash.yum_repository — pure-Bash `ansible.builtin.yum_repository` (callable as `bash.yum_repository:`)
+# bash.yum_repository
 
-Manages one repository section in `<reposdir>/<file>.repo` for yum/dnf. As in the brother, the section is rebuilt from the given parameters: keys are sorted, booleans are written as `1`/`0`, and keys you do not pass are not written. Other sections in the same file are kept, and the file is deleted when its last section is removed. Needs `bash`, `awk` and coreutils.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.yum_repository` |
+| **Distros** | 🔴 RHEL/Fedora |
+| **Option coverage** | 39 of 48 options (81%) ([details](COVERAGE.md#bashyum_repository)) |
+| **Needs** | `bash`, coreutils, `awk` |
+| **Test playbook** | [`playbooks/test_yum_repository.yml`](../playbooks/test_yum_repository.yml) |
+
+Pure-Bash `ansible.builtin.yum_repository`, callable as `bash.yum_repository:`. Manages one repository section in `<reposdir>/<file>.repo` for yum/dnf. As in the original module, the section is rebuilt from the given parameters: keys are sorted, booleans are written as `1`/`0`, and keys you do not pass are not written. Other sections in the same file are kept, and the file is deleted when its last section is removed. Needs `bash`, `awk` and coreutils.
 
 ## Examples
 
@@ -122,8 +132,8 @@ deploy ALL=(root) NOPASSWD: /usr/bin/mktemp /etc/yum.repos.d/.*.repo.XXXXXX, \
 
 ## Limitations
 
-- Other sections of a shared file are kept verbatim. The brother instead re-serialises the whole file with configparser, which drops comments.
-- Values are written as given; there are no URL or number checks (same as the brother).
+- Other sections of a shared file are kept verbatim. The original module instead re-serialises the whole file with configparser, which drops comments.
+- Values are written as given; there are no URL or number checks (same as the original module).
 - File attribute options are ⏳ (see table).
 
 ## Input validation

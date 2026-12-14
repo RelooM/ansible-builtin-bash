@@ -1,12 +1,22 @@
 # bash.hostname
 
-Sets the system hostname (live and persistent), callable as **`bash.hostname:`**. Brother: `ansible.builtin.hostname`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.hostname` |
+| **Distros** | 🔀 systemd hosts |
+| **Option coverage** | 2 of 2 options (100%) ([details](COVERAGE.md#bashhostname)) |
+| **Needs** | `bash`, coreutils, `hostnamectl` |
+| **Test playbook** | [`playbooks/test_hostname.yml`](../playbooks/test_hostname.yml) |
+
+Sets the system hostname (live and persistent), callable as **`bash.hostname:`**. Original module: `ansible.builtin.hostname`.
 
 ## Parameters
 
 Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `<option>... is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` | str | — (required) | ✅ RFC 1123 hostname (labels ≤ 63 chars, ≤ 253 total) |
 | `use` | str | auto-detected | ⚠ only `systemd` is implemented (`hostnamectl`). `alpine`, `debian`, `freebsd`, `generic`, `macos`, `macosx`, `darwin`, `openbsd`, `openrc`, `redhat`, `sles`, `solaris` → `use=<value> is not supported yet`. The earlier invented values `static`, `transient`, `pretty`, `both` are removed |
@@ -51,5 +61,5 @@ deploy ALL=(root) NOPASSWD: /usr/bin/hostname *, /usr/bin/tee /etc/hostname
 
 ## Limitations
 
-- systemd strategy only; other brother `use` strategies are not supported yet.
+- systemd strategy only; other `use` strategies of the original module are not supported yet.
 - `hostnamectl` pretty/transient names are not managed separately.

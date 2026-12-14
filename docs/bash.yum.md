@@ -1,5 +1,15 @@
 # bash.yum
 
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.yum` |
+| **Distros** | 🔴 RHEL/CentOS |
+| **Option coverage** | 27 of 28 options (96%) ([details](COVERAGE.md#bashyum)) |
+| **Needs** | `bash`, coreutils, `dnf5`, `dnf` or legacy `yum`; `rpm` |
+| **Test playbook** | [`playbooks/test_yum.yml`](../playbooks/test_yum.yml) |
+
 Pure Bash replacement for `ansible.builtin.yum` (compared with its last real spec, ansible-core 2.16; current ansible-core redirects `yum` to `dnf`) (RHEL family: Fedora, RHEL, Alma, Rocky, CentOS, EL7 yum). Callable as `bash.yum:`. Privilege escalation is internal (`sudo -n`), no `become` needed. Queries (`rpm -q`, `list`, `group list`, `check-update`) run without sudo; only the transaction goes through sudo.
 
 Unsupported options are rejected with `<option> is not supported yet (see docs/COVERAGE.md)` (failed=true, exit 1) instead of being ignored.
@@ -33,14 +43,14 @@ Unsupported options are rejected with `<option> is not supported yet (see docs/C
 
 ## Parameters
 
-| Option | Type | Default (brother) | Status |
+| Option | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` (alias `pkg`) | list | `[]` | ✅ names, `name-version`, `"pkg >= 1.0"`, globs, `@group`; `.rpm` paths/URLs are always passed to the package manager |
-| `state` | str | present | ✅ `present`/`installed`, `absent`/`removed`, `latest`. `absent` of a name that is only a provide (virtual name or file path, e.g. `wget` -> `wget2-wget` on Fedora 45) removes the providing packages, like the brother |
-| `list` | str | - | ⚠ returns the output lines of `list <arg>` as strings in `results` (brother returns dicts) |
+| `state` | str | present | ✅ `present`/`installed`, `absent`/`removed`, `latest`. `absent` of a name that is only a provide (virtual name or file path, e.g. `wget` -> `wget2-wget` on Fedora 45) removes the providing packages, like the original module |
+| `list` | str | - | ⚠ returns the output lines of `list <arg>` as strings in `results` (original module returns dicts) |
 | `update_cache` (alias `expire-cache`) | bool | `false` | ✅ `makecache`; a failure now fails the task; never `changed` |
 | `update_only` | bool | `false` | ✅ with `state: latest`, skip packages/groups that are not installed |
-| `autoremove` | bool | `false` | ✅ may be used alone; `changed` only if the installed set changed. Like the brother, it also sets `clean_requirements_on_remove`: removals pass `--setopt=clean_requirements_on_remove=False` (`True` with `autoremove: true`), so by default only the named packages are removed, not their unneeded dependencies |
+| `autoremove` | bool | `false` | ✅ may be used alone; `changed` only if the installed set changed. Like the original module, it also sets `clean_requirements_on_remove`: removals pass `--setopt=clean_requirements_on_remove=False` (`True` with `autoremove: true`), so by default only the named packages are removed, not their unneeded dependencies |
 | `enablerepo`, `disablerepo` | list | `[]` | ✅ |
 | `exclude` | list | `[]` | ✅ `--exclude=` |
 | `disable_excludes` | str | - | ✅ |
@@ -102,7 +112,7 @@ deploy ALL=(root) NOPASSWD: /usr/bin/dnf -y * install *, /usr/bin/dnf -y * remov
 - `dnf5` differs from dnf4 in some option spellings (`--nogpgcheck`, `--downloaddir`); only the dnf4 spellings plus `--allow-downgrade` for dnf5 are emitted. Verified with fake command harnesses, not on a Fedora 41+ host.
 - Group installed-check greps `group list --installed <group>` for the group name; environment groups (`@^env`) are not handled specially.
 - `.rpm` paths and URLs are always handed to the package manager; `changed` still comes from the installed-set comparison.
-- `lock_timeout` and the other brother options not listed as supported are rejected, never ignored.
+- `lock_timeout` and the other options of the original module not listed as supported are rejected, never ignored.
 
 ## Validation
 

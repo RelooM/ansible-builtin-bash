@@ -2,7 +2,7 @@
 
 This folder contains **one self-reverting test playbook per module** (24 files). Every playbook exercises a module's arguments and use cases, asserts idempotency (changed on first apply, not changed on re-apply), checks that invalid and not-supported-yet options are rejected, and **cleans up its own changes** — created users/groups/files are removed, and stateful changes (hostname, timezone, tuned profile, SELinux mode, sysctl) are restored to their original value at the end (via a `block`/`always` cleanup).
 
-> **The `bash.*` module tasks never use `become:` / `become_user:`.** The modules escalate internally with `sudo -n` when run as non-root, so the connecting user only needs passwordless sudo on the target (or root). A few **fixture and cleanup tasks** (plain `shell`/`copy`/`file` tasks that create a root-owned scratch directory, read root-only state or remove a file) do use `become: true`. See the root `README.md` → *Privilege Escalation*.
+> **The `bash.*` module tasks never use `become:` / `become_user:`.** The modules escalate internally with `sudo -n` when run as non-root, so the connecting user only needs passwordless sudo on the target (or root). A few **fixture and cleanup tasks** (plain `shell`/`copy`/`file` tasks that create a root-owned scratch directory, read root-only state or remove a file) do use `become: true`. See [Privilege escalation](../docs/privilege-escalation.md).
 
 ## Negative (input-validation) tests
 

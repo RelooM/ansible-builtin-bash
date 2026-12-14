@@ -1,12 +1,22 @@
 # bash.systemd
 
-Manages systemd units via `systemctl`, callable as **`bash.systemd:`**. Brother: `ansible.builtin.systemd_service`. Privilege escalation is internal (`sudo -n`), no `become` needed.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.systemd_service` |
+| **Distros** | 🔀 systemd hosts |
+| **Option coverage** | 8 of 9 options (89%) ([details](COVERAGE.md#bashsystemd)) |
+| **Needs** | `bash`, coreutils, `systemctl` |
+| **Test playbook** | [`playbooks/test_systemd.yml`](../playbooks/test_systemd.yml) |
+
+Manages systemd units via `systemctl`, callable as **`bash.systemd:`**. Original module: `ansible.builtin.systemd_service`. Privilege escalation is internal (`sudo -n`), no `become` needed.
 
 ## Parameters
 
 Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` (aliases `service`, `unit`) | str | — | ✅ no whitespace; required unless only `daemon_reload` is given |
 | `state` | str | — | ✅ `started`, `stopped`, `restarted`, `reloaded` |
@@ -22,7 +32,7 @@ Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `
 `state: enabled/disabled/masked/unmasked` (never real Ansible values) were removed; use `enabled:` / `masked:`.
 At least one of `state`, `enabled`, `masked`, `daemon_reload` is required.
 
-Semantics (same as the brother): `started` starts only if inactive; `stopped` stops only if active; `restarted` always restarts, `reloaded` always reloads (plain `systemctl reload`) — both **start** the unit if it is not running. Order: daemon-reload, masked, enabled, state.
+Semantics (same as the original module): `started` starts only if inactive; `stopped` stops only if active; `restarted` always restarts, `reloaded` always reloads (plain `systemctl reload`) — both **start** the unit if it is not running. Order: daemon-reload, masked, enabled, state.
 
 ## Examples
 

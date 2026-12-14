@@ -1,12 +1,22 @@
 # bash.group
 
-Creates, modifies and removes local groups with `groupadd`/`groupmod`/`groupdel`, callable as **`bash.group:`**. Brother: `ansible.builtin.group`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.group` |
+| **Distros** | 🔀 Cross-distro |
+| **Option coverage** | 6 of 9 options (67%) ([details](COVERAGE.md#bashgroup)) |
+| **Needs** | `bash`, coreutils, `groupadd`, `groupmod`, `groupdel` |
+| **Test playbook** | [`playbooks/test_group.yml`](../playbooks/test_group.yml) |
+
+Creates, modifies and removes local groups with `groupadd`/`groupmod`/`groupdel`, callable as **`bash.group:`**. Original module: `ansible.builtin.group`.
 
 ## Parameters
 
 Status: ✅ implemented, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` | str | — (required) | ✅ |
 | `state` | str | `present` | ✅ `present`, `absent` |

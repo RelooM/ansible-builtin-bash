@@ -1,5 +1,15 @@
 # bash.dpkg
 
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.dpkg_selections` |
+| **Distros** | 🟢 Debian/Ubuntu |
+| **Option coverage** | 2 of 2 options (100%) ([details](COVERAGE.md#bashdpkg)) |
+| **Needs** | `bash`, coreutils, `dpkg`, `awk` |
+| **Test playbook** | [`playbooks/test_dpkg.yml`](../playbooks/test_dpkg.yml) |
+
 Pure Bash replacement for `ansible.builtin.dpkg_selections`: sets the dpkg selection of a package (`install`, `hold`, `deinstall`, `purge`). Callable as `bash.dpkg:`.
 
 Strict parity: this module does **not** install or remove `.deb` files. The former `deb`, `state` and `force` parameters were removed (they are now rejected as `Unsupported parameter(s)`); use `bash.apt` with `deb:` to install a local `.deb`.
@@ -20,7 +30,7 @@ Strict parity: this module does **not** install or remove `.deb` files. The form
 
 ## Parameters
 
-| Option | Type | Default (brother) | Status |
+| Option | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` | str | required | ✅ package known to dpkg; an unknown package fails with `not known to dpkg` |
 | `selection` | str | required | ✅ `install`, `hold`, `deinstall`, `purge` |

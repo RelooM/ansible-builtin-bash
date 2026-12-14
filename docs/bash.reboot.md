@@ -1,6 +1,16 @@
 # bash.reboot
 
-Schedules a reboot with `shutdown -r` — callable as **`bash.reboot:`**. Brother: `ansible.builtin.reboot`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.reboot` |
+| **Distros** | 🔀 Cross-distro |
+| **Option coverage** | 2 of 9 options (22%) ([details](COVERAGE.md#bashreboot)) |
+| **Needs** | `bash`, coreutils, `shutdown` |
+| **Test playbook** | [`playbooks/test_reboot.yml`](../playbooks/test_reboot.yml) |
+
+Schedules a reboot with `shutdown -r` — callable as **`bash.reboot:`**. Original module: `ansible.builtin.reboot`.
 
 `ansible.builtin.reboot` is an *action plugin*: it waits for the host to go down and come back, on the controller. A remote module cannot do that. `bash.reboot` therefore only **issues** the reboot and returns immediately; follow it with `ansible.builtin.wait_for_connection` (see example).
 
@@ -8,7 +18,7 @@ Schedules a reboot with `shutdown -r` — callable as **`bash.reboot:`**. Brothe
 
 Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (the module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `msg` | str | `Reboot initiated by Ansible` | ✅ passed to `shutdown` (single line) |
 | `pre_reboot_delay` | int (s) | `0` | ⚠ `shutdown -r +N` takes whole minutes: the delay is rounded **up** to full minutes |

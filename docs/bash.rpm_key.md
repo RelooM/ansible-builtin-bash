@@ -1,6 +1,16 @@
-# bash.rpm_key — pure-Bash `ansible.builtin.rpm_key` (callable as `bash.rpm_key:`)
+# bash.rpm_key
 
-Imports or removes an RPM GPG public key. The key ID is read from the key itself with `gpg --show-keys`, which modifies no keyring, and compared with the installed `gpg-pubkey` packages. Both states are therefore idempotent, also when the key is given as a URL or file. Downloads run as the connecting user; only `rpm --import` / `rpm --erase` run through `sudo -n`. Needs `bash`, `rpm`, `gpg`, `awk` and `curl` (for URLs).
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.rpm_key` |
+| **Distros** | 🔴 RHEL/Fedora |
+| **Option coverage** | 4 of 4 options (100%) ([details](COVERAGE.md#bashrpm_key)) |
+| **Needs** | `bash`, coreutils, `rpm`, `gpg`, `awk`, `curl` (for URLs) |
+| **Test playbook** | [`playbooks/test_rpm_key.yml`](../playbooks/test_rpm_key.yml) |
+
+Pure-Bash `ansible.builtin.rpm_key`, callable as `bash.rpm_key:`. Imports or removes an RPM GPG public key. The key ID is read from the key itself with `gpg --show-keys`, which modifies no keyring, and compared with the installed `gpg-pubkey` packages. Both states are therefore idempotent, also when the key is given as a URL or file. Downloads run as the connecting user; only `rpm --import` / `rpm --erase` run through `sudo -n`. Needs `bash`, `rpm`, `gpg`, `awk` and `curl` (for URLs).
 
 ## Examples
 
@@ -39,7 +49,7 @@ Every option of `ansible.builtin.rpm_key` is implemented.
 | `validate_certs` | bool | `true` | ✅ supported (`curl -k` when false) |
 | `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` when not root; `true` = always; `false` = never |
 
-`key_id` was removed (it is not a brother option): use `key: <id>` with `state: absent`.
+`key_id` was removed (it is not an option of the original module): use `key: <id>` with `state: absent`.
 
 Matching: installed keys are listed with `rpm -q gpg-pubkey --qf '%{VERSION}'`, which needs no sudo. On RPM 4 the VERSION is the last 8 hex digits of the key ID; on RPM 6 (Fedora 45) it is the full fingerprint in lower case. A key matches when one value is a suffix of the other, so short IDs, long IDs and fingerprints all work. Removal runs `rpm --erase --allmatches gpg-pubkey-<version>`, or `rpmkeys --delete <version>` when the version is longer than 8 digits (RPM 6).
 
@@ -74,7 +84,7 @@ deploy ALL=(root) NOPASSWD: /usr/bin/rpm --import *, /usr/bin/rpm --erase --allm
 
 - RPM 6 import, idempotency and removal (`rpmkeys --delete`) were tested on Fedora 45 (rpm 6.1) with a v4 key. A v6 key (64-digit fingerprint) has not been tested.
 - Subkey IDs are only checked through `fingerprint`; the key ID used for matching is the primary key's.
-- No "not supported yet" options: every brother option is implemented.
+- No "not supported yet" options: every option of the original module is implemented.
 
 ## Input validation
 

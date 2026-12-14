@@ -1,12 +1,22 @@
 # bash.user
 
-Creates, modifies and removes local users with `useradd`/`usermod`/`userdel`, callable as **`bash.user:`**. Brother: `ansible.builtin.user`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.user` |
+| **Distros** | 🔀 Cross-distro |
+| **Option coverage** | 17 of 40 options (42%) ([details](COVERAGE.md#bashuser)) |
+| **Needs** | `bash`, coreutils, `useradd`, `usermod`, `userdel`, `chpasswd`, `getent` (glibc) |
+| **Test playbook** | [`playbooks/test_user.yml`](../playbooks/test_user.yml) |
+
+Creates, modifies and removes local users with `useradd`/`usermod`/`userdel`, callable as **`bash.user:`**. Original module: `ansible.builtin.user`.
 
 ## Parameters
 
 Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` (alias `user`) | str | — (required) | ✅ |
 | `state` | str | `present` | ✅ `present`, `absent` |
@@ -30,7 +40,7 @@ Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `
 | `uid_min`, `uid_max`, `umask`, `local`, `hidden`, `seuser`, `authorization`, `role`, `profile`, `login_class` | | | ⏳ |
 | `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
 
-Removed (not in the brother): `uid_range`.
+Removed (not in the original module): `uid_range`.
 
 ## Examples
 

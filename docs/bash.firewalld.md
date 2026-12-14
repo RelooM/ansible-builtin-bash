@@ -1,19 +1,29 @@
 # bash.firewalld
 
-Manages firewalld services, ports, rich rules, sources, interfaces, ICMP blocks and masquerading with `firewall-cmd`, callable as **`bash.firewalld:`**. Brother: `ansible.posix.firewalld`.
+[← Back to overview](../README.md)
 
-**Defaults follow the brother and differ from earlier versions** (see BREAKING below).
+| | |
+|---|---|
+| **Replaces** | `ansible.posix.firewalld` |
+| **Distros** | 🔴 RHEL/Fedora |
+| **Option coverage** | 14 of 18 options (78%) ([details](COVERAGE.md#bashfirewalld)) |
+| **Needs** | `bash`, coreutils, `firewall-cmd` (or `firewall-offline-cmd`) |
+| **Test playbook** | [`playbooks/test_firewalld.yml`](../playbooks/test_firewalld.yml) |
+
+Manages firewalld services, ports, rich rules, sources, interfaces, ICMP blocks and masquerading with `firewall-cmd`, callable as **`bash.firewalld:`**. Original module: `ansible.posix.firewalld`.
+
+**Defaults follow the original module and differ from earlier versions** (see BREAKING below).
 
 ## Parameters
 
 Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `state` | str | — (**required**) | ⚠ `enabled`, `disabled`. `present`/`absent` (zone create/delete) → `state=present is not supported yet` |
 | `permanent` | bool | `false` | ✅ change the permanent configuration |
-| `immediate` | bool | `false` | ✅ change the runtime configuration. As in the brother, **`immediate` becomes `true` when `permanent` is not true** (so neither set = runtime only) |
-| `offline` | bool | `false` | ✅ requires `permanent: true` (`offline cannot be enabled unless permanent changes are allowed`). As in the brother it only matters when the daemon is **not** running: then `firewall-offline-cmd` edits the permanent config and `immediate` is dropped. With a running daemon the normal online path is used and `immediate` is honoured |
+| `immediate` | bool | `false` | ✅ change the runtime configuration. As in the original module, **`immediate` becomes `true` when `permanent` is not true** (so neither set = runtime only) |
+| `offline` | bool | `false` | ✅ requires `permanent: true` (`offline cannot be enabled unless permanent changes are allowed`). As in the original module it only matters when the daemon is **not** running: then `firewall-offline-cmd` edits the permanent config and `immediate` is dropped. With a running daemon the normal online path is used and `immediate` is honoured |
 | `zone` | str | default zone | ✅ |
 | `service` | str | — | ✅ |
 | `port` | str | — | ✅ `<port>[-<port>]/<tcp\|udp\|sctp\|dccp>` |
@@ -22,7 +32,7 @@ Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `
 | `interface` | str | — | ✅ |
 | `rich_rule` | str | — | ✅ |
 | `icmp_block` | str | — | ✅ |
-| `masquerade` | bool | — | ✅ as in the brother the value is combined with `state`: it is enabled iff (`state: enabled`) equals the value, so `masquerade: false` with `state: enabled` disables it |
+| `masquerade` | bool | — | ✅ as in the original module the value is combined with `state`: it is enabled iff (`state: enabled`) equals the value, so `masquerade: false` with `state: enabled` disables it |
 | `icmp_block_inversion` | bool | — | ✅ same as `masquerade` |
 | `port_forward` | list | — | ⏳ |
 | `forward` | bool | — | ⏳ |
@@ -30,7 +40,7 @@ Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `
 | `timeout` | int | `0` | ⏳ |
 | `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
 
-Removed (not in the brother): `forward_port` (the brother name is `port_forward`, not yet supported).
+Removed (not in the original module): `forward_port` (the original module name is `port_forward`, not yet supported).
 
 ## Behaviour
 
@@ -42,9 +52,9 @@ Removed (not in the brother): `forward_port` (the brother name is `port_forward`
 
 ## BREAKING (compared with earlier versions)
 
-- `permanent` now defaults to `false` (was `true`); when `permanent` is not true, `immediate` is enabled (as in the brother), so only the runtime configuration is changed.
+- `permanent` now defaults to `false` (was `true`); when `permanent` is not true, `immediate` is enabled (as in the original module), so only the runtime configuration is changed.
 - `state` is required (was `enabled`); `present`/`absent` no longer mean enabled/disabled.
-- `masquerade`/`icmp_block_inversion`: `state` and the value are combined as in the brother (`masquerade: false` + `state: enabled` disables).
+- `masquerade`/`icmp_block_inversion`: `state` and the value are combined as in the original module (`masquerade: false` + `state: enabled` disables).
 - `forward_port` removed; `timeout`/`target` are rejected instead of being ignored.
 - Runtime changes are made whenever `immediate: true`, also without `permanent` and also when the permanent layer was already fine.
 
@@ -95,5 +105,5 @@ WARNING: `firewall-cmd *` is root-equivalent for networking: it can open any por
 ## Limitations
 
 - No zone creation/deletion, no `port_forward`, `forward`, `target`, `timeout`.
-- A missing or non-running firewalld fails (except `offline: true` with `permanent: true`). Unlike the brother, a stopped daemon is not detected automatically: `permanent: true` without `offline: true` fails instead of editing the permanent files (see docs/COVERAGE.md, Deliberate deviations).
+- A missing or non-running firewalld fails (except `offline: true` with `permanent: true`). Unlike the original module, a stopped daemon is not detected automatically: `permanent: true` without `offline: true` fails instead of editing the permanent files (see docs/COVERAGE.md, Deliberate deviations).
 - `firewall-cmd --state` is retried with `sudo -n` only when `use_sudo` is `auto` or `true`. The daemon counts as down only for rc 252 or output "not running"; any other failure is reported with its real message.

@@ -1,6 +1,18 @@
-# bash.lineinfile — pure-Bash `ansible.builtin.lineinfile` (callable as `bash.lineinfile:`)
+# bash.lineinfile
 
-Ensures a line is present in a file, replaces the last line matching a regular expression, or removes lines. Runs as the connecting user and escalates single commands with `sudo -n` when needed, so no Ansible `become` is required. Needs `bash`, `awk` and coreutils (`mktemp`, `cp`, `tee`, `mv`).
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.lineinfile` |
+| **Distros** | 🔀 Cross-distro |
+| **Option coverage** | 7 of 22 options (32%) ([details](COVERAGE.md#bashlineinfile)) |
+| **Needs** | `bash`, coreutils, `awk` |
+| **Test playbook** | [`playbooks/test_lineinfile.yml`](../playbooks/test_lineinfile.yml) |
+
+**Contents:** [Examples](#examples) · [Parameters](#parameters) · [Return values](#return-values) · [How the file is written](#how-the-file-is-written) · [Sudo](#sudo) · [Limitations](#limitations) · [Input validation](#input-validation)
+
+Pure-Bash `ansible.builtin.lineinfile`, callable as `bash.lineinfile:`. Ensures a line is present in a file, replaces the last line matching a regular expression, or removes lines. Runs as the connecting user and escalates single commands with `sudo -n` when needed, so no Ansible `become` is required. Needs `bash`, `awk` and coreutils (`mktemp`, `cp`, `tee`, `mv`).
 
 ## Examples
 
@@ -48,7 +60,7 @@ Every option of `ansible.builtin.lineinfile`. Options marked ⏳ are rejected wi
 | `regexp` (alias `regex`) | str | — | ⚠ partial: POSIX ERE evaluated by `awk` (no Python-only syntax such as `\d`, `(?i)`, look-arounds) |
 | `search_string` | str | — | ✅ supported (literal substring) |
 | `state` | str | `present` | ✅ supported (`present`, `absent`) |
-| `create` | bool | `false` | ✅ supported (also creates missing parent directories, like the brother) |
+| `create` | bool | `false` | ✅ supported (also creates missing parent directories, like the original module) |
 | `firstmatch` | bool | `false` | ✅ supported (applies to `regexp` / `search_string`) |
 | `insertafter` | str | — (`EOF`) | ⏳ not supported yet (new lines are always appended at EOF) |
 | `insertbefore` | str | — | ⏳ not supported yet |
@@ -60,7 +72,7 @@ Every option of `ansible.builtin.lineinfile`. Options marked ⏳ are rejected wi
 | `attributes` (alias `attr`), `selevel`, `serole`, `setype`, `seuser`, `unsafe_writes` | — | — | ⏳ not supported yet |
 | `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` when not root; `true` = always `sudo -n`; `false` = never |
 
-Semantics (same as the brother):
+Semantics (same as the original module):
 
 - `state=present` with `regexp`/`search_string`: the last matching line (first with `firstmatch: true`) is replaced in place. If nothing matches and the exact `line` is already in the file, nothing changes; otherwise `line` is appended.
 - `state=present` without `regexp`: `line` is appended unless an identical line exists.
@@ -138,7 +150,7 @@ deploy ALL=(root) NOPASSWD: /usr/bin/mktemp /etc/.myapp.conf.XXXXXX, \
 
 Checked before any host access; failures return `failed: true` and exit 1:
 
-- Unknown parameters fail with `Unsupported parameter(s): <keys>`. Unimplemented brother options fail with `<option> is not supported yet (see docs/COVERAGE.md)`.
+- Unknown parameters fail with `Unsupported parameter(s): <keys>`. Unimplemented options of the original module fail with `<option> is not supported yet (see docs/COVERAGE.md)`.
 - `path` is required, absolute and single-line. `state` must be `present` or `absent`. `create`/`firstmatch` must be booleans. `use_sudo` must be `auto`/`true`/`false`/`yes`/`no`.
 - `line`, `regexp`, `search_string` must not contain newlines. `regexp` and `search_string` are mutually exclusive.
 - `state=present` requires `line`. `state=absent` requires one of `line`, `search_string`, `regexp`.

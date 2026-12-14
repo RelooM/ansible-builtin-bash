@@ -1,12 +1,22 @@
 # bash.debconf
 
-Pre-seeds and queries the debconf database (`debconf-show`, `debconf-set-selections`), callable as **`bash.debconf:`**. Brother: `ansible.builtin.debconf`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.debconf` |
+| **Distros** | 🟢 Debian/Ubuntu |
+| **Option coverage** | 5 of 5 options (100%) ([details](COVERAGE.md#bashdebconf)) |
+| **Needs** | `bash`, coreutils, `debconf-show`, `debconf-set-selections` |
+| **Test playbook** | [`playbooks/test_debconf.yml`](../playbooks/test_debconf.yml) |
+
+Pre-seeds and queries the debconf database (`debconf-show`, `debconf-set-selections`), callable as **`bash.debconf:`**. Original module: `ansible.builtin.debconf`.
 
 ## Parameters
 
-Status: ✅ implemented. (Every brother option is implemented; nothing is "not supported yet".)
+Status: ✅ implemented. (Every option of the original module is implemented; nothing is "not supported yet".)
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` (alias `pkg`) | str | — (required) | ✅ package that owns the question |
 | `question` (aliases `selection`, `setting`) | str | — | ✅ the **full** question name as shown by `debconf-show` (e.g. `locales/default_environment_locale`); compared exactly (no substring match). Omitted: the module only reports the package's current values (`current`), `changed: false` |
@@ -15,7 +25,7 @@ Status: ✅ implemented. (Every brother option is implemented; nothing is "not s
 | `unseen` | bool | `false` | ✅ `debconf-set-selections -u` |
 | `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
 
-Removed (not in the brother): `package` (use `name`/`pkg`), `state`.
+Removed (not in the original module): `package` (use `name`/`pkg`), `state`.
 
 ## Passwords
 
@@ -67,4 +77,4 @@ WARNING: `debconf-set-selections` can pre-seed any question of any package (e.g.
 ## Limitations
 
 - Needs the debconf tools (Debian/Ubuntu).
-- The previous value is not returned (brother returns `previous`/`current` for changes; here `current` appears only in query mode).
+- The previous value is not returned (original module returns `previous`/`current` for changes; here `current` appears only in query mode).

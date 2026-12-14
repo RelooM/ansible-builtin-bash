@@ -1,6 +1,16 @@
 # bash.service
 
-Manages a systemd unit's runtime state and boot enablement, callable as **`bash.service:`**. Brother: `ansible.builtin.service`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.service` |
+| **Distros** | 🔀 systemd hosts |
+| **Option coverage** | 3 of 8 options (38%) ([details](COVERAGE.md#bashservice)) |
+| **Needs** | `bash`, coreutils, `systemctl` |
+| **Test playbook** | [`playbooks/test_service.yml`](../playbooks/test_service.yml) |
+
+Manages a systemd unit's runtime state and boot enablement, callable as **`bash.service:`**. Original module: `ansible.builtin.service`.
 
 **systemd only.** There is no sysvinit/OpenRC/BSD path (earlier docs claimed a `service` fallback; the code never had one). For systemd-specific options (`masked`, `daemon_reload`, `scope`, ...) use `bash.systemd`.
 
@@ -8,7 +18,7 @@ Manages a systemd unit's runtime state and boot enablement, callable as **`bash.
 
 Status: ✅ implemented, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` | str | — (required) | ✅ no whitespace |
 | `state` | str | — | ✅ `started`, `stopped`, `restarted`, `reloaded` |
@@ -20,7 +30,7 @@ Status: ✅ implemented, ⏳ not supported yet (module fails with `<option> is n
 | `use` | str | `auto` | ⏳ (always systemd) |
 | `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
 
-Removed (not in the brother): `daemon_reload` (use `bash.systemd`), and the `start/stop/restart/reload` state values. The old `ARGS_JSON` environment-variable argument path is gone; arguments come only from Ansible.
+Removed (not in the original module): `daemon_reload` (use `bash.systemd`), and the `start/stop/restart/reload` state values. The old `ARGS_JSON` environment-variable argument path is gone; arguments come only from Ansible.
 
 At least one of `state`, `enabled` is required.
 
