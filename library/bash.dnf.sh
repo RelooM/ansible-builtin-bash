@@ -122,6 +122,20 @@ ANSIBLE_ARGS=("$@")
 #   conf_file, validate_certs, sslverify, releasever, install_weak_deps, disable_excludes,
 #   disable_plugin, enable_plugin, list, use_backend, use_sudo , allowerasing, best, nobest
 #   lock_timeout: rejected ("not supported yet (see docs/COVERAGE.md)")
+# Result channel: the module body runs in a background subshell whose stdout
+# is /dev/null and appends its JSON result to the private file $_bm_res; this
+# parent waits for it and prints exactly one JSON object. No child process
+# inherits Ansible's stdout, so sudo's pam_systemd OSC 3008 sequences cannot
+# reach the result and a daemon started here cannot hold the task's stdout
+# open. The parent removes the file on exit and stops the body on HUP/INT/TERM.
+_bm_res="$(mktemp "${TMPDIR:-/tmp}/bash-module.XXXXXX" 2>/dev/null)" || {
+  printf '%s\n' '{"changed": false, "failed": true, "msg": "cannot create a temp file for the module result"}'; exit 1; }
+_bm_pid=""
+trap 'rm -f -- "$_bm_res" >/dev/null 2>&1' EXIT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 129' HUP
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 130' INT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 143' TERM
+(
 
 set -euo pipefail
 
@@ -240,7 +254,7 @@ emit_result() {
     fi
   done
   out+="}}}"
-  echo "$out"
+  echo "$out" >>"$_bm_res"
   [ "$FAILED" = true ] && exit 1
   exit 0
 }
@@ -340,6 +354,11 @@ for _i in ${_items[@]+"${_items[@]}"}; do
   _i="${_i#"${_i%%[![:space:]]*}"}"; _i="${_i%"${_i##*[![:space:]]}"}"
   [ -n "$_i" ] && names+=("$_i")
 done
+# a leading '-' would be read as an option by rpm/dnf
+for _i in ${names[@]+"${names[@]}"}; do
+  [[ "$_i" != -* ]] || fail "name must not start with '-' (it would be read as an option); got '$_i'"
+done
+[[ "$list" != -* ]] || fail "list must not start with '-' (it would be read as an option); got '$list'"
 
 # ---- Backend + sudo ----
 _command_exists() { command -v "$1" >/dev/null 2>&1; }
@@ -408,8 +427,14 @@ run_pm() {
   local cmd="$1" out errf rc=0 extra=()
   shift
   case "$cmd" in install|upgrade) extra=(${_FILTER[@]+"${_FILTER[@]}"}) ;; esac
+  # Removals drop unneeded dependencies only with autoremove, like the brother
+  # (conf.clean_requirements_on_remove = autoremove); the dnf default is true.
+  if [ "$cmd" = remove ] || { [ "$cmd" = group ] && [ "${1:-}" = remove ]; }; then
+    if [ "$autoremove" = true ]; then extra=(--setopt=clean_requirements_on_remove=True)
+    else extra=(--setopt=clean_requirements_on_remove=False); fi
+  fi
   if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-    RESULTS+=("check mode: would run ${SUDO_PREFIX:+$SUDO_PREFIX }$PKG_BIN -y $cmd $*")
+    RESULTS+=("check mode: would run ${SUDO_PREFIX:+$SUDO_PREFIX }$PKG_BIN -y ${FLAGS[*]+${FLAGS[*]} }${extra[*]+${extra[*]} }$cmd $*")
     return 0
   fi
   errf="$(mktemp)"
@@ -543,7 +568,15 @@ case "$state" in
     ;;
   absent)
     for _spec in ${_pkgs[@]+"${_pkgs[@]}"}; do
-      if pkg_installed "$_spec"; then _todo+=("$_spec"); else RESULTS+=("Already absent: $_spec"); fi
+      if ! pkg_installed "$_spec"; then RESULTS+=("Already absent: $_spec")
+      elif [[ "$_spec" =~ [*?\[] ]] || "${RPM[@]}" -q "$_spec" >/dev/null 2>&1; then _todo+=("$_spec")
+      else
+        # Only a provide (virtual name or file path, e.g. wget -> wget2-wget on
+        # Fedora 45) is installed: remove the providing packages like the
+        # brother does; the dnf5 command line would not match the provide.
+        while IFS= read -r _p; do [ -n "$_p" ] && _todo+=("$_p"); done \
+          < <("${RPM[@]}" -q --whatprovides "$_spec" --qf '%{NEVRA}\n' 2>/dev/null)
+      fi
     done
     PREDICT=true
     [ ${#_todo[@]} -gt 0 ] && apply "remove ${_todo[*]}" remove "${_todo[@]}"
@@ -569,3 +602,16 @@ else
   MSG="dnf: already in the desired state"
 fi
 emit_result
+
+) >/dev/null &
+_bm_pid=$!
+wait "$_bm_pid"; _bm_rc=$?
+_bm_out=""; IFS= read -r -d '' _bm_out < "$_bm_res" 2>/dev/null
+_bm_doc="${_bm_out%$'\n'}"
+if [ -z "$_bm_doc" ]; then _bm_err="module produced no result (rc=$_bm_rc); see stderr"
+elif [[ "$_bm_doc" == *$'\n'* ]]; then _bm_err="module produced multiple results (rc=$_bm_rc)"
+elif [[ "$_bm_doc" != "{"*"}" ]]; then _bm_err="module produced an invalid result (rc=$_bm_rc); see stderr"
+else printf '%s\n' "$_bm_doc"; exit "$_bm_rc"; fi
+printf '{"changed": false, "failed": true, "msg": "%s"}\n' "$_bm_err"
+[ "$_bm_rc" -ne 0 ] && exit "$_bm_rc"
+exit 1

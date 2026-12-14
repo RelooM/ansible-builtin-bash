@@ -135,6 +135,20 @@ ANSIBLE_ARGS=("$@")
 #   use_sudo:        auto (default) | true | false
 #   Rejected with "<option> is not supported yet (see docs/COVERAGE.md)":
 #   autoclean, clean, force, policy_rc_d, update_cache_retries, update_cache_retry_max_delay
+# Result channel: the module body runs in a background subshell whose stdout
+# is /dev/null and appends its JSON result to the private file $_bm_res; this
+# parent waits for it and prints exactly one JSON object. No child process
+# inherits Ansible's stdout, so sudo's pam_systemd OSC 3008 sequences cannot
+# reach the result and a daemon started here cannot hold the task's stdout
+# open. The parent removes the file on exit and stops the body on HUP/INT/TERM.
+_bm_res="$(mktemp "${TMPDIR:-/tmp}/bash-module.XXXXXX" 2>/dev/null)" || {
+  printf '%s\n' '{"changed": false, "failed": true, "msg": "cannot create a temp file for the module result"}'; exit 1; }
+_bm_pid=""
+trap 'rm -f -- "$_bm_res" >/dev/null 2>&1' EXIT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 129' HUP
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 130' INT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 143' TERM
+(
 
 set -euo pipefail
 
@@ -235,7 +249,7 @@ emit_result() {
     out+="\"$k\": $(_json_scalar "${!k}")"
   done
   out+="}}}"
-  echo "$out"
+  echo "$out" >>"$_bm_res"
   [ "$FAILED" = true ] && exit 1
   exit 0
 }
@@ -349,6 +363,7 @@ for _p in ${names[@]+"${names[@]}"}; do
   if [ -z "$_p" ] || [[ "$_p" =~ [[:space:]] ]]; then
     fail "name must be a package name without whitespace; got '$_p'"
   fi
+  [[ "$_p" != -* ]] || fail "name must not start with '-' (it would be read as an option); got '$_p'"
 done
 
 if [ -z "${SUPPLIED[name]:-}${SUPPLIED[deb]:-}${SUPPLIED[update_cache]:-}${SUPPLIED[upgrade]:-}${SUPPLIED[autoremove]:-}" ]; then
@@ -387,17 +402,27 @@ case "$install_recommends" in
   false) FLAGS+=(--no-install-recommends) ;;
 esac
 FLAGS+=(-o "DPkg::Lock::Timeout=$lock_timeout")
+# apt must never prompt (brother APT_ENV_VARS: DEBIAN_FRONTEND=noninteractive,
+# DEBIAN_PRIORITY=critical). Through sudo they are passed as NAME=value
+# arguments, because env_reset drops the caller's environment; the command sudo
+# runs stays apt/apt-get. needrestart (Ubuntu's apt hook) also honours
+# DEBIAN_FRONTEND=noninteractive and then does not open its whiptail dialog.
+APT_ENV=(DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical)
 
 # ---- run_apt <args...>: real (sudo) run; appends STDOUT/STDERR; returns apt's rc ----
 run_apt() {
   if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-    RESULTS+=("check mode: would run ${SUDO_PREFIX:+$SUDO_PREFIX }$APT_BIN $*")
+    RESULTS+=("check mode: would run ${SUDO_PREFIX:+$SUDO_PREFIX }${APT_ENV[*]} $APT_BIN $*")
     return 0
   fi
   local errf out rc=0
   errf="$(mktemp)"
   # shellcheck disable=SC2086
-  out="$($SUDO_PREFIX "$APT_BIN" -y "${FLAGS[@]}" "$@" 2>"$errf")" || rc=$?
+  if [ -n "$SUDO_PREFIX" ]; then
+    out="$($SUDO_PREFIX "${APT_ENV[@]}" "$APT_BIN" -y "${FLAGS[@]}" "$@" 2>"$errf")" || rc=$?
+  else
+    out="$(export "${APT_ENV[@]}"; "$APT_BIN" -y "${FLAGS[@]}" "$@" 2>"$errf")" || rc=$?
+  fi
   STDOUT+="$out"
   STDERR+="$(cat "$errf")"
   rm -f "$errf"
@@ -583,3 +608,16 @@ else
   MSG="apt: already in the desired state"
 fi
 emit_result
+
+) >/dev/null &
+_bm_pid=$!
+wait "$_bm_pid"; _bm_rc=$?
+_bm_out=""; IFS= read -r -d '' _bm_out < "$_bm_res" 2>/dev/null
+_bm_doc="${_bm_out%$'\n'}"
+if [ -z "$_bm_doc" ]; then _bm_err="module produced no result (rc=$_bm_rc); see stderr"
+elif [[ "$_bm_doc" == *$'\n'* ]]; then _bm_err="module produced multiple results (rc=$_bm_rc)"
+elif [[ "$_bm_doc" != "{"*"}" ]]; then _bm_err="module produced an invalid result (rc=$_bm_rc); see stderr"
+else printf '%s\n' "$_bm_doc"; exit "$_bm_rc"; fi
+printf '{"changed": false, "failed": true, "msg": "%s"}\n' "$_bm_err"
+[ "$_bm_rc" -ne 0 ] && exit "$_bm_rc"
+exit 1

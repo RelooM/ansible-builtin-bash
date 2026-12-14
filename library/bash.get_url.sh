@@ -114,6 +114,20 @@ ANSIBLE_ARGS=("$@")
 #   file in the destination directory (created via sudo -n when needed),
 #   verifies the checksum, applies the mode and renames it over dest (atomic).
 # options: see docs/bash.get_url.md
+# Result channel: the module body runs in a background subshell whose stdout
+# is /dev/null and appends its JSON result to the private file $_bm_res; this
+# parent waits for it and prints exactly one JSON object. No child process
+# inherits Ansible's stdout, so sudo's pam_systemd OSC 3008 sequences cannot
+# reach the result and a daemon started here cannot hold the task's stdout
+# open. The parent removes the file on exit and stops the body on HUP/INT/TERM.
+_bm_res="$(mktemp "${TMPDIR:-/tmp}/bash-module.XXXXXX" 2>/dev/null)" || {
+  printf '%s\n' '{"changed": false, "failed": true, "msg": "cannot create a temp file for the module result"}'; exit 1; }
+_bm_pid=""
+trap 'rm -f -- "$_bm_res" >/dev/null 2>&1' EXIT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 129' HUP
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 130' INT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 143' TERM
+(
 set -uo pipefail
 
 URL="" DEST="" CHECKSUM="" MODE="" TMP_DEST="" FORCE=false VALIDATE_CERTS=true USE_PROXY=true USE_SUDO="auto"
@@ -137,7 +151,7 @@ _emit() {  # _emit <changed> <failed> <msg>
   out+=", \"checksum\": $(_jstr "$CHECKSUM"), \"mode\": $([ -n "$MODE" ] && _jstr "$MODE" || printf null)"
   out+=", \"tmp_dest\": $([ -n "$TMP_DEST" ] && _jstr "$TMP_DEST" || printf null), \"force\": $FORCE"
   out+=", \"validate_certs\": $VALIDATE_CERTS, \"use_proxy\": $USE_PROXY, \"use_sudo\": $(_jstr "$USE_SUDO")}}}"
-  printf '%s\n' "$out"
+  printf '%s\n' "$out" >>"$_bm_res"
   [ "$2" = true ] && exit 1
   exit 0
 }
@@ -275,3 +289,16 @@ if ! _mode_ok; then
   changed=true
 fi
 _emit "$changed" false "OK"
+
+) >/dev/null &
+_bm_pid=$!
+wait "$_bm_pid"; _bm_rc=$?
+_bm_out=""; IFS= read -r -d '' _bm_out < "$_bm_res" 2>/dev/null
+_bm_doc="${_bm_out%$'\n'}"
+if [ -z "$_bm_doc" ]; then _bm_err="module produced no result (rc=$_bm_rc); see stderr"
+elif [[ "$_bm_doc" == *$'\n'* ]]; then _bm_err="module produced multiple results (rc=$_bm_rc)"
+elif [[ "$_bm_doc" != "{"*"}" ]]; then _bm_err="module produced an invalid result (rc=$_bm_rc); see stderr"
+else printf '%s\n' "$_bm_doc"; exit "$_bm_rc"; fi
+printf '{"changed": false, "failed": true, "msg": "%s"}\n' "$_bm_err"
+[ "$_bm_rc" -ne 0 ] && exit "$_bm_rc"
+exit 1

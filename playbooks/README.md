@@ -37,7 +37,7 @@ Facts are gathered (`gather_facts: true`), so the targets need Python for ansibl
 | `test_deb822_repository.yml` | `bash.deb822_repository` | debian | enabled and disabled `.sources`, idempotency | removes both repos (`always`) | test repos are disabled; dummy keys |
 | `test_debconf.yml` | `bash.debconf` | debian | set a selection, read back, idempotency | restores the original selection or unregisters the question (`always`) | skipped if the debconf tooling is missing |
 | `test_dpkg.yml` | `bash.dpkg` | debian | `hold` / `install` selection, idempotency, unknown package | restores the original selection (`always`) | **selections only** (parity with `dpkg_selections`); no `.deb` is installed or removed |
-| `test_dnf.yml` | `bash.dnf` | redhat | install (single, multiple), `latest`, `update_cache`, `autoremove`, absent, idempotency | removes the test package + `autoremove` | uses `wget` (not `curl`) |
+| `test_dnf.yml` | `bash.dnf` | redhat | install (single, multiple), `latest`, `update_cache`, `autoremove`, absent, idempotency | removes the test package + `autoremove` | uses `ed` (not `wget`, which is only a provide on Fedora 45, and not `curl`) |
 | `test_yum.yml` | `bash.yum` | redhat | same as dnf; picks `dnf` or legacy `yum` | removes the test package + `autoremove` | dnf-only flags are skipped on legacy yum |
 | `test_firewalld.yml` | `bash.firewalld` | redhat | port and service, permanent + immediate, idempotency | removes port and service (`always`) | skipped if `firewall-cmd` is missing |
 | `test_selinux.yml` | `bash.selinux` | redhat | `permissive`, idempotency | restores the original mode (`always`) | skipped if SELinux tooling is missing |
@@ -57,6 +57,8 @@ Facts are gathered (`gather_facts: true`), so the targets need Python for ansibl
 | `test_known_hosts.yml` | `bash.known_hosts` | all | add, replace a changed key, remove without touching similar names, hashed entry | removes the scratch file (`always`) | works on a scratch file, needs `ssh-keygen` |
 | `test_yum_repository.yml` | `bash.yum_repository` | redhat | create repo, idempotency, keys/mode/owner, two repos in one file, remove section and file | removes the scratch reposdir (`always`) | uses a **scratch `reposdir`**, never `/etc/yum.repos.d` |
 | `test_reboot.yml` | `bash.reboot` | all | validation, not-supported-yet rejection, check mode; **gated** real reboot + `wait_for_connection` | n/a | see below |
+
+**Fedora 45 note:** as the non-root user, `ansible.builtin` fixture and cleanup tasks with `become: true` print "Module invocation had junk after the JSON data: ESC]3008;end=..." warnings. Ansible's own sudo `become` causes them: `pam_systemd` prints OSC 3008 sequences to the pty after the module's JSON. They are harmless, and `bash.*` tasks do not produce them.
 
 ## `test_reboot.yml` is gated
 

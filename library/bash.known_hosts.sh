@@ -115,6 +115,20 @@ ANSIBLE_ARGS=("$@")
 #   entries), like the brother module. Writes go to a temp file next to the
 #   target (same mode/owner) that is renamed over it; sudo -n when needed.
 # options (see docs/bash.known_hosts.md): name (alias host), key, path, hash_host, state, use_sudo
+# Result channel: the module body runs in a background subshell whose stdout
+# is /dev/null and appends its JSON result to the private file $_bm_res; this
+# parent waits for it and prints exactly one JSON object. No child process
+# inherits Ansible's stdout, so sudo's pam_systemd OSC 3008 sequences cannot
+# reach the result and a daemon started here cannot hold the task's stdout
+# open. The parent removes the file on exit and stops the body on HUP/INT/TERM.
+_bm_res="$(mktemp "${TMPDIR:-/tmp}/bash-module.XXXXXX" 2>/dev/null)" || {
+  printf '%s\n' '{"changed": false, "failed": true, "msg": "cannot create a temp file for the module result"}'; exit 1; }
+_bm_pid=""
+trap 'rm -f -- "$_bm_res" >/dev/null 2>&1' EXIT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 129' HUP
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 130' INT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 143' TERM
+(
 set -uo pipefail
 
 name="" key="" state="present" path_file="~/.ssh/known_hosts" hash_host=false use_sudo="auto"
@@ -129,7 +143,7 @@ _emit() {  # _emit <changed> <failed> <msg>
   local k=null; [ "$have_key" = true ] && k="$(_jstr "$key")"
   printf '{"changed": %s, "failed": %s, "msg": %s, "name": %s, "path": %s, "state": %s, "invocation": {"module_args": {"name": %s, "key": %s, "path": %s, "hash_host": %s, "state": %s, "use_sudo": %s}}}\n' \
     "$1" "$2" "$(_jstr "$3")" "$(_jstr "$name")" "$(_jstr "$path_file")" "$(_jstr "$state")" \
-    "$(_jstr "$name")" "$k" "$(_jstr "$path_file")" "$hash_host" "$(_jstr "$state")" "$(_jstr "$use_sudo")"
+    "$(_jstr "$name")" "$k" "$(_jstr "$path_file")" "$hash_host" "$(_jstr "$state")" "$(_jstr "$use_sudo")" >>"$_bm_res"
   [ "$2" = true ] && exit 1
   exit 0
 }
@@ -261,3 +275,16 @@ fi
 $S tee -- "$t" < "$W/new" > /dev/null 2>"$W/err" || _wfail "$(cat "$W/err")"
 $S mv -f -- "$t" "$real" 2>"$W/err" || _wfail "$(cat "$W/err")"
 _emit true false ""
+
+) >/dev/null &
+_bm_pid=$!
+wait "$_bm_pid"; _bm_rc=$?
+_bm_out=""; IFS= read -r -d '' _bm_out < "$_bm_res" 2>/dev/null
+_bm_doc="${_bm_out%$'\n'}"
+if [ -z "$_bm_doc" ]; then _bm_err="module produced no result (rc=$_bm_rc); see stderr"
+elif [[ "$_bm_doc" == *$'\n'* ]]; then _bm_err="module produced multiple results (rc=$_bm_rc)"
+elif [[ "$_bm_doc" != "{"*"}" ]]; then _bm_err="module produced an invalid result (rc=$_bm_rc); see stderr"
+else printf '%s\n' "$_bm_doc"; exit "$_bm_rc"; fi
+printf '{"changed": false, "failed": true, "msg": "%s"}\n' "$_bm_err"
+[ "$_bm_rc" -ne 0 ] && exit "$_bm_rc"
+exit 1
