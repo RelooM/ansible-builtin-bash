@@ -1,8 +1,18 @@
 # bash.tuned
 
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | none (no Ansible equivalent) |
+| **Distros** | 🔴 RHEL/Fedora |
+| **Option coverage** | 2 of 2 options (own spec) ([details](COVERAGE.md#bashtuned)) |
+| **Needs** | `bash`, coreutils, `tuned-adm` |
+| **Test playbook** | [`playbooks/test_tuned.yml`](../playbooks/test_tuned.yml) |
+
 Manages [tuned](https://tuned-project.org/) profiles through `tuned-adm`, callable as **`bash.tuned:`**.
 
-**There is no Ansible equivalent module** (no builtin, `community.general` or `ansible.posix` module; tuned is only managed by the `fedora.linux_system_roles.tuned` role). `bash.tuned` therefore follows **its own spec**; no brother parity table applies.
+**There is no Ansible equivalent module** (no builtin, `community.general` or `ansible.posix` module; tuned is only managed by the `fedora.linux_system_roles.tuned` role). `bash.tuned` therefore follows **its own spec**; no parity table with an original module applies.
 
 ## Parameters
 

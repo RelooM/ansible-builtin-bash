@@ -1,12 +1,22 @@
 # bash.selinux
 
-Sets the SELinux mode and policy in the config file and the runtime mode, callable as **`bash.selinux:`**. Brother: `ansible.posix.selinux`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.posix.selinux` |
+| **Distros** | 🔴 RHEL/Fedora |
+| **Option coverage** | 3 of 4 options (75%) ([details](COVERAGE.md#bashselinux)) |
+| **Needs** | `bash`, coreutils, `getenforce`, `setenforce`, `tee` |
+| **Test playbook** | [`playbooks/test_selinux.yml`](../playbooks/test_selinux.yml) |
+
+Sets the SELinux mode and policy in the config file and the runtime mode, callable as **`bash.selinux:`**. Original module: `ansible.posix.selinux`.
 
 ## Parameters
 
 Status: ✅ implemented, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `state` | str | — (required) | ✅ `enforcing`, `permissive`, `disabled` |
 | `policy` | str | — | ✅ **required unless `state: disabled`** (no more implicit `targeted`). `SELINUXTYPE=` is only touched when `policy` is given |
@@ -14,7 +24,7 @@ Status: ✅ implemented, ⏳ not supported yet (module fails with `<option> is n
 | `update_kernel_param` | bool | `false` | ⏳ |
 | `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
 
-Removed (not in the brother, it belongs to `seboolean`): `booleans`.
+Removed (not in the original module, it belongs to `seboolean`): `booleans`.
 
 ## Behaviour
 

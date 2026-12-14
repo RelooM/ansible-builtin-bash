@@ -1,13 +1,23 @@
-# bash.sysctl — pure-Bash `ansible.posix.sysctl` (callable as `bash.sysctl:`)
+# bash.sysctl
 
-Manages one kernel parameter in a sysctl file, and optionally the live value. Runs as the connecting user and escalates single commands with `sudo -n`, so no Ansible `become` is required. Needs `bash`, `awk`, `sysctl` and coreutils.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.posix.sysctl` |
+| **Distros** | 🔀 Cross-distro |
+| **Option coverage** | 7 of 7 options (100%) ([details](COVERAGE.md#bashsysctl)) |
+| **Needs** | `bash`, coreutils, `sysctl`, `awk` |
+| **Test playbook** | [`playbooks/test_sysctl.yml`](../playbooks/test_sysctl.yml) |
+
+Pure-Bash `ansible.posix.sysctl`, callable as `bash.sysctl:`. Manages one kernel parameter in a sysctl file, and optionally the live value. Runs as the connecting user and escalates single commands with `sudo -n`, so no Ansible `become` is required. Needs `bash`, `awk`, `sysctl` and coreutils.
 
 ## Examples
 
 Exercised by `playbooks/test_sysctl.yml` or the harness.
 
 ```yaml
-- name: Persist in /etc/sysctl.conf and load it (brother defaults: reload=true)
+- name: Persist in /etc/sysctl.conf and load it (defaults of the original module: reload=true)
   bash.sysctl:
     name: net.ipv4.ip_forward
     value: "1"
@@ -37,7 +47,7 @@ Exercised by `playbooks/test_sysctl.yml` or the harness.
 
 ## Parameters
 
-Every option of `ansible.posix.sysctl` is implemented. Defaults match the brother.
+Every option of `ansible.posix.sysctl` is implemented. Defaults match the original module.
 
 | Name | Type | Default | Status |
 |---|---|---|---|
@@ -50,10 +60,10 @@ Every option of `ansible.posix.sysctl` is implemented. Defaults match the brothe
 | `ignoreerrors` | bool | `false` | ✅ supported (`sysctl -e -p`) |
 | `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` when not root; `true` = always; `false` = never |
 
-Behaviour (as in the brother):
+Behaviour (as in the original module):
 
 - `state=present` changes the file when the key is missing or has a different value. With `sysctl_set` or `reload`, a different live value also counts as a change.
-- The first `name = …` line is replaced in place as `name=value`. Later duplicates of the same key are dropped. If the key is missing, it is appended. Comments (`#`, `;`) and all other lines are kept verbatim (the brother rewrites every line as `k=v`).
+- The first `name = …` line is replaced in place as `name=value`. Later duplicates of the same key are dropped. If the key is missing, it is appended. Comments (`#`, `;`) and all other lines are kept verbatim (the original module rewrites every line as `k=v`).
 - `state=absent` removes the key's lines.
 - With `reload: true` (the default) a change runs `sysctl -p <sysctl_file>`, which applies **every** setting in that file. Lines ending in `Invalid argument` / `Read-only file system` on stderr fail the task.
 
@@ -85,7 +95,7 @@ On failure `failed: true` with `msg` and exit code 1.
 
 ## How the file is written
 
-The file is read as the connecting user (or `sudo -n cat` if unreadable), then edited with `awk`. The key is compared as a string, never as a regex, so `/` and other characters are safe. If it changed, a temp file is created next to it with the original mode/owner (`cp -p`; `0644` for a new file), filled with `tee` and renamed over the file with `mv -f`. The directory must already exist, as with the brother.
+The file is read as the connecting user (or `sudo -n cat` if unreadable), then edited with `awk`. The key is compared as a string, never as a regex, so `/` and other characters are safe. If it changed, a temp file is created next to it with the original mode/owner (`cp -p`; `0644` for a new file), filled with `tee` and renamed over the file with `mv -f`. The directory must already exist, as with the original module.
 
 ## Sudo
 
@@ -119,8 +129,8 @@ deploy ALL=(root) NOPASSWD: /usr/sbin/sysctl -w *, /usr/sbin/sysctl -p /etc/sysc
 ## Limitations
 
 - Mixed names such as `net/ipv4/conf/eth0.100/forwarding` are used as given, not normalised.
-- The file's other lines are not normalised (unlike the brother).
-- No "not supported yet" options: every brother option is implemented.
+- The file's other lines are not normalised (unlike the original module).
+- No "not supported yet" options: every option of the original module is implemented.
 
 ## Input validation
 

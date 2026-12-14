@@ -1,5 +1,15 @@
 # bash.deb822_repository
 
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.deb822_repository` |
+| **Distros** | 🟢 Debian/Ubuntu |
+| **Option coverage** | 19 of 24 options (79%) ([details](COVERAGE.md#bashdeb822_repository)) |
+| **Needs** | `bash`, coreutils, `curl` (or `wget`) for URL keys |
+| **Test playbook** | [`playbooks/test_deb822_repository.yml`](../playbooks/test_deb822_repository.yml) |
+
 Pure Bash replacement for `ansible.builtin.deb822_repository`: manages deb822 `.sources` files in `/etc/apt/sources.list.d/`. Callable as `bash.deb822_repository:`. Privilege escalation is internal (`sudo -n`); the file content is built and compared as the calling user, only the final install/removal is privileged.
 
 The `.sources` file is **owned by the module**: it is rewritten with exactly the options you supply (user-added fields are not merged). Unsupported options are rejected with `<option> is not supported yet (see docs/COVERAGE.md)`.
@@ -29,7 +39,7 @@ The `.sources` file is **owned by the module**: it is rewritten with exactly the
 
 ## Parameters
 
-| Option | Type | Default (brother) | Status |
+| Option | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` | str | required | ✅ `[A-Za-z0-9._+-]+`; file `/etc/apt/sources.list.d/<name>.sources` |
 | `state` | str | `present` | ✅ `present` / `absent` |
@@ -100,13 +110,13 @@ deploy ALL=(root) NOPASSWD: /usr/bin/install -m * -o root -g root /tmp/* /etc/ap
 
 - The module needs `curl` or `wget` only for URL `signed_by`; the download runs as the calling user (not root).
 - A fingerprint `signed_by` assumes the key is already in a keyring apt trusts; the module does not fetch it.
-- Existing `.sources` files are replaced, not merged (the brother edits fields in place).
+- Existing `.sources` files are replaced, not merged (the original module edits fields in place).
 - `X-Repolib-Name` is not written.
 - Validation: `date_max_future` must be a non-negative integer, `mode` an octal mode, names/components/architectures without whitespace.
 
 ## Breaking changes
 
-- `acquire_by_hash`, `acquire_check_date`, `acquire_check_valid_until`, `acquire_date_max_future`, `acquire_pdiffs`, `acquire_languages`, `acquire_allow_insecure`, `acquire_allow_weak`, `acquire_allow_downgrade_to_insecure` removed; use the brother names (`by_hash`, `check_date`, ...) which now work and write real deb822 fields.
+- `acquire_by_hash`, `acquire_check_date`, `acquire_check_valid_until`, `acquire_date_max_future`, `acquire_pdiffs`, `acquire_languages`, `acquire_allow_insecure`, `acquire_allow_weak`, `acquire_allow_downgrade_to_insecure` removed; use the original names (`by_hash`, `check_date`, ...) which now work and write real deb822 fields.
 - `signed_by` as URL / inline key now installs a keyring and writes its path (was written verbatim and unusable).
 - `exclude`, `include`, `inrelease_path`, `targets`, `trusted` fail with "not supported yet" (were silently ignored or unknown).
 - Booleans are written as `yes`/`no`; `Enabled:` is written whenever `enabled` is supplied (it used to be omitted for true).

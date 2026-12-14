@@ -1,8 +1,18 @@
 # bash.apt
 
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.apt` |
+| **Distros** | 🟢 Debian/Ubuntu |
+| **Option coverage** | 18 of 24 options (75%) ([details](COVERAGE.md#bashapt)) |
+| **Needs** | `bash`, coreutils, `apt`, `dpkg-query`, `sed` |
+| **Test playbook** | [`playbooks/test_apt.yml`](../playbooks/test_apt.yml) |
+
 Pure Bash replacement for `ansible.builtin.apt` (Debian, Ubuntu and other apt systems). Callable as `bash.apt:`. Privilege escalation is internal (`sudo -n`), no `become` needed. Reading and simulating (`dpkg-query`, `apt -s`, `stat`) runs without sudo; only the real transaction goes through sudo.
 
-Brother: `ansible.builtin.apt`. Unsupported options are rejected with `<option> is not supported yet (see docs/COVERAGE.md)` (failed=true, exit 1) instead of being ignored.
+Original module: `ansible.builtin.apt`. Unsupported options are rejected with `<option> is not supported yet (see docs/COVERAGE.md)` (failed=true, exit 1) instead of being ignored.
 
 ## Examples
 
@@ -31,7 +41,7 @@ Brother: `ansible.builtin.apt`. Unsupported options are rejected with `<option> 
 
 ## Parameters
 
-| Option | Type | Default (brother) | Status |
+| Option | Type | Default (original) | Status |
 |---|---|---|---|
 | `name` (aliases `pkg`, `package`) | list | - | ✅ specs `pkg`, `pkg=version`, globs (decided by `apt -s`) |
 | `state` | str | `present` | ⚠ `present`, `absent`, `latest`; `build-dep`, `fixed` ⏳ |
@@ -65,7 +75,7 @@ Real output of `name: hello` with `use_sudo: true` (fake apt, harness):
  "invocation": {"module_args": {"name": ["hello"], "use_sudo": true}}}
 ```
 
-`results` lists what was done per step, `stdout`/`stderr` carry the apt output (when present), `cache_updated` says whether `apt update` ran. A cache refresh on its own (no `name`, `deb`, `upgrade`, `autoremove`) reports `changed: true`, as the brother does. Check mode simulates with `apt -s`, so `changed` is predicted accurately and nothing is installed.
+`results` lists what was done per step, `stdout`/`stderr` carry the apt output (when present), `cache_updated` says whether `apt update` ran. A cache refresh on its own (no `name`, `deb`, `upgrade`, `autoremove`) reports `changed: true`, as the original module does. Check mode simulates with `apt -s`, so `changed` is predicted accurately and nothing is installed.
 
 ## Sudoers
 
@@ -79,7 +89,7 @@ DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt -y <same -o options>
 DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt -y <same -o options> autoremove [--purge]
 ```
 
-The two variables are given to sudo as `NAME=value` arguments (`sudo -n DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt ...`), because `env_reset` drops them from the caller's environment. They keep apt, debconf and needrestart from opening a dialog (the brother sets the same `APT_ENV_VARS`). The command sudo runs is still `apt`/`apt-get`. A rule that grants `ALL` allows the variables. A rule that names commands must allow them too, with `env_keep` or the `SETENV:` tag, or sudo refuses with "sorry, you are not allowed to set the following environment variables". When running as root without sudo, the module sets the variables itself.
+The two variables are given to sudo as `NAME=value` arguments (`sudo -n DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt ...`), because `env_reset` drops them from the caller's environment. They keep apt, debconf and needrestart from opening a dialog (the original module sets the same `APT_ENV_VARS`). The command sudo runs is still `apt`/`apt-get`. A rule that grants `ALL` allows the variables. A rule that names commands must allow them too, with `env_keep` or the `SETENV:` tag, or sudo refuses with "sorry, you are not allowed to set the following environment variables". When running as root without sudo, the module sets the variables itself.
 
 ```sudoers
 Defaults!/usr/bin/apt, /usr/bin/apt-get env_keep += "DEBIAN_FRONTEND DEBIAN_PRIORITY"

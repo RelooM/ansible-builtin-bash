@@ -1,6 +1,16 @@
-# bash.known_hosts — pure-Bash `ansible.builtin.known_hosts` (callable as `bash.known_hosts:`)
+# bash.known_hosts
 
-Adds, replaces or removes host keys in an SSH `known_hosts` file. Host lookup uses `ssh-keygen -F`, like the brother module. It therefore matches the exact host, including comma-separated host lists, `[host]:port` entries and hashed entries. Needs `bash`, `awk`, `ssh-keygen` (openssh-client) and coreutils.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.known_hosts` |
+| **Distros** | 🔀 Cross-distro |
+| **Option coverage** | 5 of 5 options (100%) ([details](COVERAGE.md#bashknown_hosts)) |
+| **Needs** | `bash`, coreutils, `ssh-keygen`, `awk` |
+| **Test playbook** | [`playbooks/test_known_hosts.yml`](../playbooks/test_known_hosts.yml) |
+
+Pure-Bash `ansible.builtin.known_hosts`, callable as `bash.known_hosts:`. Adds, replaces or removes host keys in an SSH `known_hosts` file. Host lookup uses `ssh-keygen -F`, like the original module. It therefore matches the exact host, including comma-separated host lists, `[host]:port` entries and hashed entries. Needs `bash`, `awk`, `ssh-keygen` (openssh-client) and coreutils.
 
 ## Examples
 
@@ -13,7 +23,7 @@ Exercised by `playbooks/test_known_hosts.yml` or the harness.
     key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGNOREME000000000000000000000000000000 bashmods-test"
     path: /tmp/bashmods_known_hosts_test
 
-- name: Brother key format (host field first) also works
+- name: Original key format (host field first) also works
   bash.known_hosts:
     host: h.example                      # alias of name
     key: "h.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGNOREME000000000000000000000000000000"
@@ -36,14 +46,14 @@ Every option of `ansible.builtin.known_hosts` is implemented.
 
 | Name | Type | Default | Status |
 |---|---|---|---|
-| `name` (alias `host`) | str | — (required) | ✅ supported (lower-cased like the brother; use `[host]:port` for non-22 ports; no comma lists) |
-| `key` | str | — | ⚠ partial: `<host> <type> <base64> [comment]` as in the brother; a bare `<type> <base64> [comment]` gets `name` prepended. `@cert-authority`/`@revoked` markers are not accepted |
-| `path` | path | `~/.ssh/known_hosts` | ✅ supported (`~/` expanded; the directory must exist, as with the brother) |
+| `name` (alias `host`) | str | — (required) | ✅ supported (lower-cased like the original module; use `[host]:port` for non-22 ports; no comma lists) |
+| `key` | str | — | ⚠ partial: `<host> <type> <base64> [comment]` as in the original module; a bare `<type> <base64> [comment]` gets `name` prepended. `@cert-authority`/`@revoked` markers are not accepted |
+| `path` | path | `~/.ssh/known_hosts` | ✅ supported (`~/` expanded; the directory must exist, as with the original module) |
 | `hash_host` | bool | `false` | ✅ supported (`ssh-keygen -H`; an existing hashed entry with the same key is kept) |
 | `state` | str | `present` | ✅ supported (`present`, `absent`) |
 | `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` only when not root and the file's directory is not writable; `true` = always; `false` = never |
 
-Behaviour (as in the brother):
+Behaviour (as in the original module):
 
 - `present`: an identical entry means no change. An entry for the same host with the same key type but a different key is **replaced** at its line. Otherwise the entry is appended.
 - `absent` without `key`: every line that `ssh-keygen -F <name>` finds is removed (the whole line, also for `a,name,b` lists).
@@ -110,9 +120,9 @@ deploy ALL=(root) NOPASSWD: /usr/bin/mktemp /etc/ssh/.ssh_known_hosts.XXXXXX, \
 
 ## Limitations
 
-- `ssh-keygen` is required (the brother requires it too).
+- `ssh-keygen` is required (the original module requires it too).
 - `@cert-authority` / `@revoked` lines cannot be managed.
-- No "not supported yet" options: every brother option is implemented.
+- No "not supported yet" options: every option of the original module is implemented.
 
 ## Input validation
 

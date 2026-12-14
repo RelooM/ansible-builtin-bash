@@ -1,6 +1,16 @@
 # bash.iptables
 
-Manages iptables/ip6tables rules, chain policies and flushes, callable as **`bash.iptables:`**. Brother: `ansible.builtin.iptables`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.iptables` |
+| **Distros** | 🔀 Cross-distro |
+| **Option coverage** | 27 of 46 options (59%) ([details](COVERAGE.md#bashiptables)) |
+| **Needs** | `bash`, coreutils, `iptables` (and `ip6tables` for ipv6) |
+| **Test playbook** | [`playbooks/test_iptables.yml`](../playbooks/test_iptables.yml) |
+
+Manages iptables/ip6tables rules, chain policies and flushes, callable as **`bash.iptables:`**. Original module: `ansible.builtin.iptables`.
 
 A rule is only created if all given options are used: nothing is silently ignored any more (earlier versions accepted `ctstate`, `match`, `comment`, ... and dropped them, so an "allow established" rule became `-A INPUT -j ACCEPT`, i.e. **accept everything**).
 
@@ -8,13 +18,13 @@ A rule is only created if all given options are used: nothing is silently ignore
 
 Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
 | `table` | str | `filter` | ✅ `filter`, `nat`, `mangle`, `raw`, `security` |
 | `chain` | str | — | ✅ required, except `flush` of a whole table |
 | `state` | str | `present` | ✅ `present`, `absent` (now defaults to `present`) |
 | `action` | str | `append` | ✅ `append` (`-A`), `insert` (`-I`) |
-| `rule_num` | int | — | ✅ with `action: insert`, default position **1** (brother). Rejected with `append` or `state: absent` |
+| `rule_num` | int | — | ✅ with `action: insert`, default position **1** (original). Rejected with `append` or `state: absent` |
 | `ip_version` | str | `ipv4` | ⚠ `ipv4` (`iptables`), `ipv6` (`ip6tables`); `both` → `ip_version=both is not supported yet` |
 | `protocol` | str | — | ✅ name or number, `!` negation |
 | `source`, `destination` | str | — | ✅ |
@@ -27,13 +37,13 @@ Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `
 | `comment` | str | — | ✅ `-m comment --comment` (≤ 256 chars) |
 | `jump` | str | — | ✅ `-j` (placed after all matches) |
 | `to_ports`, `to_source`, `to_destination`, `gateway`, `set_counters`, `wait` | | | ✅ (`to_source` needs `jump: SNAT`, `to_destination` needs `jump: DNAT`) |
-| `fragment` | bool | — | ⚠ boolean → `-f` (brother takes a string with `!` negation) |
+| `fragment` | bool | — | ⚠ boolean → `-f` (original module takes a string with `!` negation) |
 | `policy` | str | — | ✅ `iptables -P <chain> <ACCEPT\|DROP\|QUEUE\|RETURN>`; idempotent (reads `-S`) |
 | `flush` | bool | `false` | ✅ `-F [chain]`; idempotent (nothing to flush → unchanged). Cannot be combined with rule options or `policy` |
 | `chain_management`, `dst_range`, `src_range`, `gid_owner`, `uid_owner`, `goto`, `icmp_type`, `limit`, `limit_burst`, `log_level`, `log_prefix`, `match_set`, `match_set_flags`, `numeric`, `reject_with`, `set_dscp_mark`, `set_dscp_mark_class`, `syn`, `tcp_flags` | | | ⏳ |
 | `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
 
-Removed (not in the brother): `set`, `rule`.
+Removed (not in the original module): `set`, `rule`.
 
 The presence check (`-C`), the add (`-A`/`-I`) and the delete (`-D`) are built by the same code, so the check always matches exactly the rule that is added. `-C` exit 0 = present, 1 = absent, anything else fails the module.
 
@@ -88,5 +98,5 @@ WARNING: `iptables *` is root-equivalent for the network: the holder can open or
 ## Limitations
 
 - Rules are not saved to disk.
-- Only the options above; the other brother options are not supported yet.
+- Only the options above; the other options of the original module are not supported yet.
 - `ip_version: both` is not supported.

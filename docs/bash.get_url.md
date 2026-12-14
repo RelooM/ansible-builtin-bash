@@ -1,13 +1,23 @@
-# bash.get_url — pure-Bash `ansible.builtin.get_url` (callable as `bash.get_url:`)
+# bash.get_url
 
-Downloads a URL to a file. `curl` always runs as the connecting user, never as root. The data goes into a temp file in the destination directory (created with `sudo -n` when the user cannot write there), the checksum is verified and the mode applied, and then the temp file is renamed over `dest` (atomic). This also works with `fs.protected_regular=2` (Ubuntu default). Needs `bash`, `curl` and coreutils.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `ansible.builtin.get_url` |
+| **Distros** | 🔀 Cross-distro |
+| **Option coverage** | 8 of 30 options (27%) ([details](COVERAGE.md#bashget_url)) |
+| **Needs** | `bash`, coreutils, `curl`, `awk`; `sha*sum` for `checksum` |
+| **Test playbook** | [`playbooks/test_get_url.yml`](../playbooks/test_get_url.yml) |
+
+Pure-Bash `ansible.builtin.get_url`, callable as `bash.get_url:`. Downloads a URL to a file. `curl` always runs as the connecting user, never as root. The data goes into a temp file in the destination directory (created with `sudo -n` when the user cannot write there), the checksum is verified and the mode applied, and then the temp file is renamed over `dest` (atomic). This also works with `fs.protected_regular=2` (Ubuntu default). Needs `bash`, `curl` and coreutils.
 
 ## Examples
 
 Exercised by `playbooks/test_get_url.yml` or the harness.
 
 ```yaml
-- name: Download (skipped when dest exists, like the brother with force=false)
+- name: Download (skipped when dest exists, like the original module with force=false)
   bash.get_url:
     url: "file:///tmp/bashmods_get_url_src.txt"
     dest: /tmp/bashmods_get_url_test.txt
@@ -50,7 +60,7 @@ Every option of `ansible.builtin.get_url`. Options marked ⏳ are rejected with 
 | `owner`, `group`, `attributes` (alias `attr`), `selevel`, `serole`, `setype`, `seuser`, `unsafe_writes` | — | — | ⏳ not supported yet (a replaced file keeps its mode/owner; a new file gets the umask default, or root:root when sudo was used) |
 | `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` for the file operations only when not root and the user cannot write the destination (or `tmp_dest`, or an existing `dest`); `true` = always; `false` = never |
 
-Behaviour (as in the brother):
+Behaviour (as in the original module):
 
 - An existing `dest` is not downloaded again unless `force: true` or a given `checksum` differs. If `mode` differs, only the mode is changed.
 - After a download, `dest` is replaced only when its SHA-1 differs from the download.
@@ -114,7 +124,7 @@ deploy ALL=(root) NOPASSWD: /usr/bin/mktemp /opt/tools/.get_url.XXXXXX, \
 ## Limitations
 
 - See the ⏳ rows: no authentication, headers, timeouts, backups or owner/group handling yet.
-- Check mode does not contact the server. It reports `changed: true` when `dest` is missing (the brother sends a HEAD request).
+- Check mode does not contact the server. It reports `changed: true` when `dest` is missing (the original module sends a HEAD request).
 
 ## Input validation
 

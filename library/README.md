@@ -1,6 +1,6 @@
 # Module Library
 
-Each file in this directory is an executable Ansible module written in Bash. Ansible runs it as `bash <path> <args_file>` and expects one JSON object on stdout. The modules need no Python and no `jq`; they do use ordinary command-line tools (see [Requirements](../README.md#requirements) in the main README).
+Each file in this directory is an executable Ansible module written in Bash. Ansible runs it as `bash <path> <args_file>` and expects one JSON object on stdout. The modules need no Python and no `jq`; they do use ordinary command-line tools (see [Requirements](../docs/how-it-works.md#requirements)).
 
 The files are named `bash.<name>.sh`. Ansible finds them by file name in the module path, so a task calls `bash.<name>:`. There is no collection.
 
@@ -33,7 +33,7 @@ The files are named `bash.<name>.sh`. Ansible finds them by file name in the mod
 | `bash.subscription_manager` | `bash.subscription_manager.sh` | 🔴 RHEL | `community.general.redhat_subscription` | RHSM register/unregister, pools, release |
 | `bash.tuned` | `bash.tuned.sh` | 🔴 RHEL | none (no Ansible equivalent) | Tuned profiles via `tuned-adm` |
 
-Which options of each brother are implemented: [`../docs/COVERAGE.md`](../docs/COVERAGE.md).
+Which options of each original module are implemented: [`../docs/COVERAGE.md`](../docs/COVERAGE.md).
 
 ## Per-Module Documentation
 
@@ -60,7 +60,7 @@ There is no template to copy: start from a small existing module, **`bash.timezo
 1. **Shebang and header** — `#!/usr/bin/bash`, the licence lines, and a comment block (`# ansible-module: <name>`, `# description:`, `# options:`) that lists the options and the ones that are not supported yet (see docs/COVERAGE.md).
 2. **Args bridge, copied verbatim** — the block between `# ---- Ansible-native args bridge ----` and `# ---- end args bridge ----`. It must stay byte-identical in every module (the first 110 lines of each file are the same).
 3. **Defaults and helpers** — `set -uo pipefail` (some modules also use `-e`), the result variables (`CHANGED`, `FAILED`, `MSG`, `RC`), a Bash-only JSON string quoter, and `emit_result`. Never build the arguments into shell code with `eval`; read them with `key="${arg%%=*}"` / `val="${arg#*=}"` in a `case`.
-4. **Argument parsing** — loop over `"$@"`, set one variable per option, and fail with `<option> is not supported yet (see docs/COVERAGE.md)` for a brother option that is not implemented (`<option>=<value> is not supported yet ...` for one unsupported choice value).
+4. **Argument parsing** — loop over `"$@"`, set one variable per option, and fail with `<option> is not supported yet (see docs/COVERAGE.md)` for an option of the original module that is not implemented (`<option>=<value> is not supported yet ...` for one unsupported choice value).
 5. **Validation** — before any host access: unknown parameters (`Unsupported parameter(s): ...`), required options, choices, booleans, integers, paths.
 6. **Sudo helper** — `use_sudo` is `auto`/`true`/`false` (`yes`/`no` accepted); the prefix is always `sudo -n`, never plain `sudo`; read-only queries run without it.
 7. **Check-mode gate** — every mutating command is skipped when `[ "${ANSIBLE_CHECK_MODE:-false}" = true ]`, while `changed` is still computed as well as possible.

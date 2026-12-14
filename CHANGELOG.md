@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-This release aligns every module with the Ansible module it mirrors (its "brother"). Options that are not implemented now fail with `<option> is not supported yet (see docs/COVERAGE.md)` (a single unsupported choice value: `<option>=<value> is not supported yet ...`) instead of being silently ignored; the per-option status is in [docs/COVERAGE.md](docs/COVERAGE.md). Options that never existed in the brother were removed and now fail with `Unsupported parameter(s): <name>`. Every module's output carries `invocation.module_args`. Each module doc has the details.
+This release aligns every module with the Ansible module it mirrors (the "original module"). Options that are not implemented now fail with `<option> is not supported yet (see docs/COVERAGE.md)` (a single unsupported choice value: `<option>=<value> is not supported yet ...`) instead of being silently ignored; the per-option status is in [docs/COVERAGE.md](docs/COVERAGE.md). Options that never existed in the original module were removed and now fail with `Unsupported parameter(s): <name>`. Every module's output carries `invocation.module_args`. Each module doc has the details.
 
 ### Fedora 45 fixes
 
@@ -11,8 +11,8 @@ Fixes from a Fedora 45 QA run (dnf5 5.4, rpm 6.1, systemd 262, sudo 1.9.17).
 **Fixed**
 
 - **All modules: sudo could corrupt the JSON result.** On Fedora 45, `pam_systemd` in sudo's PAM stack writes OSC 3008 terminal sequences (`ESC ]3008;start=...;comm=sudo;...;type=session ESC \` and `...;end=...`) to sudo's stdout when that is a tty and `TERM` is not `dumb`. Ansible runs modules on a pty, so every `sudo -n` call whose stdout was not captured wrote these bytes next to the JSON. Run as a non-root user, `bash.sysctl`, `bash.lineinfile`, `bash.get_url` and `bash.yum_repository` failed with "Module result deserialization failed: No start of json char found". Every module now runs its body in a background subshell whose stdout is `/dev/null`. The body appends the JSON result to a private temp file, and the parent shell waits for it and prints it with a builtin. No child process inherits Ansible's stdout any more: nothing a child prints can reach the result, and a daemon started by a module (for example through `bash.service` or `bash.systemd`) cannot keep the task's stdout open. Stderr (fd 2), and stdin (fd 0) under `ssh -tt`, are still the pty, the same as before. The parent removes the temp file on exit and, on HUP, INT or TERM, stops the body and exits with 129, 130 or 143. If the body leaves no result (for example a full disk, or an exit without `emit_result`), more than one result, or something that is not a JSON object, the parent prints `{"failed": true, ...}` with "module produced no result", "multiple results" or "an invalid result" and exits non-zero. Root runs with the default `use_sudo=auto` were not affected, because they do not call sudo. The args bridge is unchanged.
-- **dnf / yum: `state: absent` of a name that is only a provide** (a virtual name or a file path, e.g. `wget`, which is provided by `wget2-wget` on Fedora 45) now removes the providing packages, as the brother does. Before, the name was passed to `dnf5 remove`, which does not match provides ("No packages to remove"), and the task reported `changed: false` with the package still installed. `present` and `latest` were already consistent with the brother.
-- **dnf / yum: removals keep unneeded dependencies unless `autoremove: true`**, as in the brother, which sets `clean_requirements_on_remove = autoremove` (`modules/dnf5.py`, `module_utils/_embed/dnf.py`). `remove` and `group remove` now pass `--setopt=clean_requirements_on_remove=False`, or `True` with `autoremove: true`. Before, the dnf default (`true`) also removed dependencies that nothing else needed. Example: removing `wget2-wget` on Fedora 45 also removed `wget2`, `wget2-libs` and `gnutls-dane`. The check-mode "would run" message now shows the full command, including these options.
+- **dnf / yum: `state: absent` of a name that is only a provide** (a virtual name or a file path, e.g. `wget`, which is provided by `wget2-wget` on Fedora 45) now removes the providing packages, as the original module does. Before, the name was passed to `dnf5 remove`, which does not match provides ("No packages to remove"), and the task reported `changed: false` with the package still installed. `present` and `latest` were already consistent with the original module.
+- **dnf / yum: removals keep unneeded dependencies unless `autoremove: true`**, as in the original module, which sets `clean_requirements_on_remove = autoremove` (`modules/dnf5.py`, `module_utils/_embed/dnf.py`). `remove` and `group remove` now pass `--setopt=clean_requirements_on_remove=False`, or `True` with `autoremove: true`. Before, the dnf default (`true`) also removed dependencies that nothing else needed. Example: removing `wget2-wget` on Fedora 45 also removed `wget2`, `wget2-libs` and `gnutls-dane`. The check-mode "would run" message now shows the full command, including these options.
 - **dnf / yum / apt: a package spec starting with `-` is rejected** with `name must not start with '-' (it would be read as an option); got '<spec>'` (dnf/yum: also `list`). Before, it was passed to rpm, dnf or apt-get, which read it as an option.
 
 **Tests and docs**
@@ -25,7 +25,7 @@ Fixes from a Fedora 45 QA run (dnf5 5.4, rpm 6.1, systemd 262, sudo 1.9.17).
 
 **Fixed**
 
-- **apt could hang on a dialog.** `bash.apt` did not set `DEBIAN_FRONTEND`, and `sudo`'s `env_reset` drops it from the caller's environment anyway. On Ubuntu 24.04 with a pending kernel upgrade, needrestart's apt hook (`apt-pinvoke`) opened a whiptail "Pending kernel upgrade" dialog under `sudo -n apt ... install hello`, and the task hung until it was killed. Every apt run now gets `DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical`, as in the brother's `APT_ENV_VARS` (`modules/apt.py`). Through sudo they are passed as `sudo -n DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt ...`, so the command sudo runs is still `apt`/`apt-get`. needrestart honours `DEBIAN_FRONTEND=noninteractive` (no dialog; interactive restart mode becomes list-only). `NEEDRESTART_MODE` is not set, as in the brother, so the system's needrestart configuration still decides about service restarts. The check-mode message shows the two variables.
+- **apt could hang on a dialog.** `bash.apt` did not set `DEBIAN_FRONTEND`, and `sudo`'s `env_reset` drops it from the caller's environment anyway. On Ubuntu 24.04 with a pending kernel upgrade, needrestart's apt hook (`apt-pinvoke`) opened a whiptail "Pending kernel upgrade" dialog under `sudo -n apt ... install hello`, and the task hung until it was killed. Every apt run now gets `DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical`, as in the original module's `APT_ENV_VARS` (`modules/apt.py`). Through sudo they are passed as `sudo -n DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt ...`, so the command sudo runs is still `apt`/`apt-get`. needrestart honours `DEBIAN_FRONTEND=noninteractive` (no dialog; interactive restart mode becomes list-only). `NEEDRESTART_MODE` is not set, as in the original module, so the system's needrestart configuration still decides about service restarts. The check-mode message shows the two variables.
 
 **BREAKING for restrictive sudoers**
 
@@ -61,7 +61,7 @@ Fixes from a Fedora 45 QA run (dnf5 5.4, rpm 6.1, systemd 262, sudo 1.9.17).
 - `name` and `selection` are required.
 
 **deb822_repository**
-- `acquire_*` options renamed to the brother names (`by_hash`, `check_date`, `check_valid_until`, `date_max_future`, `pdiffs`, `languages`, `allow_insecure`, `allow_weak`, `allow_downgrade_to_insecure`).
+- `acquire_*` options renamed to the original names (`by_hash`, `check_date`, `check_valid_until`, `date_max_future`, `pdiffs`, `languages`, `allow_insecure`, `allow_weak`, `allow_downgrade_to_insecure`).
 - `exclude`, `include`, `inrelease_path`, `targets` and `trusted` are not supported yet.
 - A URL or inline `signed_by` key is installed into `/etc/apt/keyrings`.
 - The `.sources` file is rewritten exactly from the supplied options.
@@ -79,7 +79,7 @@ Fixes from a Fedora 45 QA run (dnf5 5.4, rpm 6.1, systemd 262, sudo 1.9.17).
 - `state=absent` on a missing file is `changed: false`.
 - An empty `line` is allowed.
 - The output keys `rc` and `invocation.args` were removed.
-- Many brother options are not supported yet (`insertafter`, `insertbefore`, `backrefs`, `backup`, `validate`, ownership options, ...).
+- Many options of the original module are not supported yet (`insertafter`, `insertbefore`, `backrefs`, `backup`, `validate`, ownership options, ...).
 - Lines are compared as strings. Before, awk compared numeric-looking lines as numbers (`010`, `1e1` and `10` counted as equal), so `state: absent` with `line: 10` could delete `010` and `1e1`.
 
 **sysctl**
@@ -155,12 +155,12 @@ Fixes from a Fedora 45 QA run (dnf5 5.4, rpm 6.1, systemd 262, sudo 1.9.17).
 - The config file is written with `tee`.
 
 **firewalld**
-- `permanent` and `immediate` default to `false`; when `permanent` is not true, `immediate` is switched on (as in the brother), so neither set means runtime only.
-- `offline` requires `permanent: true` (brother message). `firewall-offline-cmd` is used only when the daemon is not running, and only then is `immediate` dropped; with a running daemon `offline` + `immediate` behaves like the online path.
+- `permanent` and `immediate` default to `false`; when `permanent` is not true, `immediate` is switched on (as in the original module), so neither set means runtime only.
+- `offline` requires `permanent: true` (message of the original module). `firewall-offline-cmd` is used only when the daemon is not running, and only then is `immediate` dropped; with a running daemon `offline` + `immediate` behaves like the online path.
 - `firewall-cmd --state` is retried through `sudo -n` when `use_sudo` is `auto` or `true` (polkit denies it for non-root, which was reported as "firewalld is not running"). The daemon counts as down only for rc 252 or output "not running"; any other `--state` failure is reported with its real message.
 - Deviation: with `permanent: true`, `offline: false` and the daemon down the module fails; see docs/COVERAGE.md.
 - `state` is required (`enabled` or `disabled`); `present`/`absent` are not supported yet.
-- `masquerade`/`icmp_block_inversion`: the value is combined with `state` as in the brother (`masquerade: false` + `state: enabled` disables it).
+- `masquerade`/`icmp_block_inversion`: the value is combined with `state` as in the original module (`masquerade: false` + `state: enabled` disables it).
 - `forward_port` removed.
 - `offline` uses `firewall-offline-cmd`.
 

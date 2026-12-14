@@ -1,8 +1,18 @@
 # bash.subscription_manager
 
-Pure Bash module that registers or unregisters a host with Red Hat Subscription Management. Callable as `bash.subscription_manager:`. Brother: `community.general.redhat_subscription` (a subset, see below). Privilege escalation is internal (`sudo -n`, never plain `sudo`).
+[← Back to overview](../README.md)
 
-Unsupported brother options are rejected with `<option> is not supported yet (see docs/COVERAGE.md)` (failed=true, exit 1) instead of being ignored.
+| | |
+|---|---|
+| **Replaces** | `community.general.redhat_subscription` |
+| **Distros** | 🔴 RHEL |
+| **Option coverage** | 10 of 26 options (38%) ([details](COVERAGE.md#bashsubscription_manager)) |
+| **Needs** | `bash`, coreutils, `subscription-manager`, `sed` |
+| **Test playbook** | [`playbooks/test_subscription_manager.yml`](../playbooks/test_subscription_manager.yml) |
+
+Pure Bash module that registers or unregisters a host with Red Hat Subscription Management. Callable as `bash.subscription_manager:`. Original module: `community.general.redhat_subscription` (a subset, see below). Privilege escalation is internal (`sudo -n`, never plain `sudo`).
+
+Unsupported options of the original module are rejected with `<option> is not supported yet (see docs/COVERAGE.md)` (failed=true, exit 1) instead of being ignored.
 
 ## Examples
 
@@ -29,7 +39,7 @@ Unsupported brother options are rejected with `<option> is not supported yet (se
 
 ## Parameters
 
-| Option | Type | Default (brother) | Status |
+| Option | Type | Default (original) | Status |
 |---|---|---|---|
 | `state` | str | `present` | ✅ `present` registers, `absent` unregisters |
 | `username`, `password` | str | - | ⚠ password auth works only when the module runs as root (`use_sudo: false`); through sudo it is refused (see Security) |
@@ -38,7 +48,7 @@ Unsupported brother options are rejected with `<option> is not supported yet (se
 | `force_register` | bool | `false` | ✅ unregister, then register |
 | `release` | str | - | ✅ `release --set=`; compared with `release --show` first |
 | `pool_ids` | list | `[]` | ✅ `attach --pool=<id> [--quantity=<n>]` for `id` / `id:quantity`; ids already consumed are skipped |
-| `server_hostname` | str | - | ⚠ `host[:port]` -> `register --serverurl=https://<host>/subscription` (the brother writes `server.hostname` into rhsm.conf) |
+| `server_hostname` | str | - | ⚠ `host[:port]` -> `register --serverurl=https://<host>/subscription` (the original module writes `server.hostname` into rhsm.conf) |
 | `token`, `server_insecure`, `server_prefix`, `server_port`, `rhsm_baseurl`, `rhsm_repo_ca_cert`, `server_proxy_hostname`, `server_proxy_scheme`, `server_proxy_port`, `server_proxy_user`, `server_proxy_password`, `environment`, `consumer_type`, `consumer_name`, `consumer_id`, `syspurpose` | | | ⏳ not supported yet |
 | `use_sudo` | str | `auto` | ✅ repo-wide: `auto` (sudo -n if not root) / `true` / `false` |
 
@@ -90,7 +100,7 @@ deploy ALL=(root) NOPASSWD: /usr/sbin/subscription-manager identity, /usr/sbin/s
 
 ## Breaking changes
 
-- `pool` renamed to `pool_ids`; `repos` removed; `server_insecure` and all unlisted brother options now fail with "not supported yet".
+- `pool` renamed to `pool_ids`; `repos` removed; `server_insecure` and all unlisted options of the original module now fail with "not supported yet".
 - Password authentication through sudo is refused.
 - Errors of attach / release / unregister are no longer swallowed.
 - Registration is detected via `identity`; plain `sudo` (without `-n`) is never used any more.

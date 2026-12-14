@@ -1,18 +1,28 @@
 # bash.timezone
 
-Sets the system timezone with `timedatectl` (systemd hosts), callable as **`bash.timezone:`**. Brother: `community.general.timezone`.
+[← Back to overview](../README.md)
+
+| | |
+|---|---|
+| **Replaces** | `community.general.timezone` |
+| **Distros** | 🔀 systemd hosts |
+| **Option coverage** | 1 of 2 options (50%) ([details](COVERAGE.md#bashtimezone)) |
+| **Needs** | `bash`, coreutils, `timedatectl` |
+| **Test playbook** | [`playbooks/test_timezone.yml`](../playbooks/test_timezone.yml) |
+
+Sets the system timezone with `timedatectl` (systemd hosts), callable as **`bash.timezone:`**. Original module: `community.general.timezone`.
 
 ## Parameters
 
 Status: ✅ implemented, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default (brother) | Status |
+| Parameter | Type | Default (original) | Status |
 |---|---|---|---|
-| `name` | str | — | ✅ required here (brother: `name` or `hwclock`). Letters, digits, `_ + . / -`, no `..` |
+| `name` | str | — | ✅ required here (original: `name` or `hwclock`). Letters, digits, `_ + . / -`, no `..` |
 | `hwclock` (alias `rtc`) | str | — | ⏳ |
 | `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
 
-The earlier invented alias `timezone:` was removed (it is not a brother option); use `name:`.
+The earlier invented alias `timezone:` was removed (it is not an option of the original module); use `name:`.
 
 ## Examples
 

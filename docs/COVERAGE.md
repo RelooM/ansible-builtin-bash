@@ -1,23 +1,23 @@
-# Option coverage: bash.* modules vs. their Ansible brothers
+# Option coverage: bash.* modules vs. the original Ansible modules
 
-This file lists, for every `bash.<name>` module, the options of the Ansible module it mirrors (its "brother") and what the bash module does with each one. It is the target of the `<option> is not supported yet (see docs/COVERAGE.md)` error: a module **fails** when it is given a brother option it does not implement, it never silently ignores it.
+This file lists, for every `bash.<name>` module, the options of the Ansible module it mirrors (the "original module") and what the bash module does with each one. It is the target of the `<option> is not supported yet (see docs/COVERAGE.md)` error: a module **fails** when it is given an option of the original module it does not implement, it never silently ignores it.
 
 Legend:
 
 | status | meaning |
 |---|---|
-| ✅ supported | implemented; behaves like the brother (see the note for details) |
+| ✅ supported | implemented; behaves like the original module (see the note for details) |
 | ⚠ partial | implemented with a different default, narrower input or different semantics (the note says how) |
 | ⏳ not supported yet | the module fails with `<option> is not supported yet (see docs/COVERAGE.md)` (a single unsupported choice is reported as `<option>=<value> is not supported yet ...`) |
 | n/a for bash | accepted and ignored on purpose: the option only concerns the Python implementation (for example installing `python-apt`) |
 
-`use_sudo` is specific to this repository (it has no brother) and is not counted. Aliases are listed in the module docs. Options that exist only in the earlier versions of the bash modules (not in the brother) were removed; they now fail with `Unsupported parameter(s): <name>` (see CHANGELOG.md).
+`use_sudo` is specific to this repository (it has no original module) and is not counted. Aliases are listed in the module docs. Options that exist only in the earlier versions of the bash modules (not in the original module) were removed; they now fail with `Unsupported parameter(s): <name>` (see CHANGELOG.md).
 
-How the statuses were derived: the brother option lists come from `ansible-doc -j` (ansible-core 2.22.1) or from the collection sources (community.general 14.1.0, ansible.posix 2.2.2); `yum` uses the ansible-core 2.16 spec because 2.22 redirects `yum` to `dnf`. The ⏳ column was produced by running every brother option through the module in check mode (`use_sudo=false`): each ⏳ option is rejected with the message above and each other option is accepted. ✅/⚠/n/a come from the status column of the module docs.
+How the statuses were derived: the option lists of the original modules come from `ansible-doc -j` (ansible-core 2.22.1) or from the collection sources (community.general 14.1.0, ansible.posix 2.2.2); `yum` uses the ansible-core 2.16 spec because 2.22 redirects `yum` to `dnf`. The ⏳ column was produced by running every option of the original module through the module in check mode (`use_sudo=false`): each ⏳ option is rejected with the message above and each other option is accepted. ✅/⚠/n/a come from the status column of the module docs.
 
 ## Summary
 
-| module | brother | source | ✅ | ⚠ | ⏳ | n/a | total | usable (✅+⚠) |
+| module | original module | source | ✅ | ⚠ | ⏳ | n/a | total | usable (✅+⚠) |
 |---|---|---|--:|--:|--:|--:|--:|--:|
 | [`bash.apt`](bash.apt.md) | `ansible.builtin.apt` | ansible-core 2.22.1 | 16 | 2 | 6 | 1 | 25 | 18/24 (75%) |
 | [`bash.dnf`](bash.dnf.md) | `ansible.builtin.dnf` | ansible-core 2.22.1 | 26 | 4 | 1 | 0 | 31 | 30/31 (97%) |
@@ -45,19 +45,19 @@ How the statuses were derived: the brother option lists come from `ansible-doc -
 | [`bash.lineinfile`](bash.lineinfile.md) | `ansible.builtin.lineinfile` | ansible-core 2.22.1 | 6 | 1 | 15 | 0 | 22 | 7/22 (32%) |
 | **total** | | | **242** | **24** | **139** | **3** | **408** | **266/405 (66%)** |
 
-The reboot row counts the 5 controller-side options of `ansible.builtin.reboot` as ⏳ (they cannot be implemented in a remote module, see below). `tuned` has no brother; its two options are the module's own spec.
+The reboot row counts the 5 controller-side options of `ansible.builtin.reboot` as ⏳ (they cannot be implemented in a remote module, see below). `tuned` has no original module; its two options are the module's own spec.
 
 ## Deliberate deviations
 
-- **firewalld with the daemon down and `offline: false` fails.** The brother (`ansible.posix.firewalld`) detects a stopped daemon itself (module_utils `fw_offline`) and carries on with permanent-only operations, regardless of the `offline` option; it fails only for immediate actions (firewalld.py:934-935). Here a stopped daemon fails with "firewalld is not running" unless `offline: true` and `permanent: true` are given. The brother module_utils file is not installed in the test environment, so this behaviour is taken from firewalld.py (l.920-935) and not re-checked against `module_utils/firewalld.py`.
-- **dnf / yum: `autoremove` alone is accepted.** The brother requires one of `name`, `list`, `update_cache` ('one of the following is required: name, list, update_cache'); here `autoremove` also counts, and the error message lists all four.
+- **firewalld with the daemon down and `offline: false` fails.** The original module (`ansible.posix.firewalld`) detects a stopped daemon itself (module_utils `fw_offline`) and carries on with permanent-only operations, regardless of the `offline` option; it fails only for immediate actions (firewalld.py:934-935). Here a stopped daemon fails with "firewalld is not running" unless `offline: true` and `permanent: true` are given. The original module's module_utils file is not installed in the test environment, so this behaviour is taken from firewalld.py (l.920-935) and not re-checked against `module_utils/firewalld.py`.
+- **dnf / yum: `autoremove` alone is accepted.** The original module requires one of `name`, `list`, `update_cache` ('one of the following is required: name, list, update_cache'); here `autoremove` also counts, and the error message lists all four.
 - **dpkg = `dpkg_selections` only.** `bash.dpkg` sets package selections (`install`, `hold`, `deinstall`, `purge`). Installing a `.deb` is `bash.apt` with `deb:`; the former `deb`/`state`/`force` options of `bash.dpkg` were removed.
 - **reboot controller-side options cannot be implemented.** `ansible.builtin.reboot` is an action plugin: `reboot_timeout`, `connect_timeout`, `post_reboot_delay`, `test_command` and `boot_time_command` make the *controller* wait and reconnect. A module that runs on the host being rebooted cannot do that, so they are rejected. `bash.reboot` runs `shutdown -r +N` and returns without waiting; follow it with `wait_for_connection`.
 - **service and hostname are systemd-only.** `bash.service` always uses `systemctl` (`use`, `sleep`, `pattern`, `runlevel`, `arguments` are rejected); `bash.hostname` always uses `hostnamectl` (`use=` other than `systemd` is rejected).
 - **yum is compared with the ansible-core 2.16 spec.** ansible-core 2.22 redirects `ansible.builtin.yum` to `dnf`, so there is no 2.22 spec. `allowerasing` and `nobest` are `dnf`-only and were removed from `bash.yum` (use `bash.dnf`).
 - **tuned has no Ansible equivalent** (Ansible manages tuned only through the `fedora.linux_system_roles.tuned` role); its options are this repository's own design.
-- **Required here, optional in the brother (stricter, never looser):** `bash.timezone` requires `name` (brother: `name` or `hwclock`); `bash.debconf` requires `vtype` and `value` with `question`; `bash.selinux` requires `policy` unless `state: disabled`; `bash.firewalld` requires `state`; `bash.yum_repository` requires `description` and one of `baseurl`/`mirrorlist`/`metalink` for `state: present`.
-- **Check mode** is assumed-change for some modules (see README, "Check mode").
+- **Required here, optional in the original module (stricter, never looser):** `bash.timezone` requires `name` (original: `name` or `hwclock`); `bash.debconf` requires `vtype` and `value` with `question`; `bash.selinux` requires `policy` unless `state: disabled`; `bash.firewalld` requires `state`; `bash.yum_repository` requires `description` and one of `baseurl`/`mirrorlist`/`metalink` for `state: present`.
+- **Check mode** is assumed-change for some modules (see [How it works](how-it-works.md#check-mode)).
 
 ## Roadmap to full coverage
 
@@ -86,7 +86,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.apt
 
-- Brother: `ansible.builtin.apt`
+- Original module: `ansible.builtin.apt`
 - Source: ansible-core 2.22.1
 - Coverage: **16 supported, 2 partial, 6 not supported yet, 1 n/a** of 25 options; module doc: [docs/bash.apt.md](bash.apt.md)
 
@@ -120,7 +120,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.dnf
 
-- Brother: `ansible.builtin.dnf`
+- Original module: `ansible.builtin.dnf`
 - Source: ansible-core 2.22.1
 - Coverage: **26 supported, 4 partial, 1 not supported yet, 0 n/a** of 31 options; module doc: [docs/bash.dnf.md](bash.dnf.md)
 
@@ -128,7 +128,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 |---|---|---|
 | `allow_downgrade` | ⚠ partial | dnf5 only (`--allow-downgrade`); with dnf4/yum: ⏳ not supported yet |
 | `allowerasing` | ✅ supported | `--allowerasing` |
-| `autoremove` | ✅ supported | may be used alone; `changed` only if the installed set changed; removals pass `--setopt=clean_requirements_on_remove=<autoremove>` like the brother, so unneeded dependencies stay unless `autoremove: true` |
+| `autoremove` | ✅ supported | may be used alone; `changed` only if the installed set changed; removals pass `--setopt=clean_requirements_on_remove=<autoremove>` like the original module, so unneeded dependencies stay unless `autoremove: true` |
 | `best` | ✅ supported | `true` -> `--best`, `false` -> `--nobest` |
 | `bugfix` | ✅ supported | on install/upgrade; rejected for `state: absent` |
 | `cacheonly` | ✅ supported | `-C` |
@@ -144,7 +144,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `exclude` | ✅ supported | `--exclude=` |
 | `install_weak_deps` | ⚠ partial | `false` -> `--setopt=install_weak_deps=False`; ignored on legacy yum (EL7) |
 | `installroot` | ✅ supported | `--installroot=` (rpm queries use `--root`) |
-| `list` | ⚠ partial | returns the output lines of `list <arg>` as strings in `results` (brother returns dicts) |
+| `list` | ⚠ partial | returns the output lines of `list <arg>` as strings in `results` (original module returns dicts) |
 | `lock_timeout` | ⏳ not supported yet | dnf has no lock-wait option; it waits for the lock by itself |
 | `name` | ✅ supported | names, `name-version`, `"pkg >= 1.0"`, globs, `@group`; `.rpm` paths/URLs are always passed to the package manager |
 | `nobest` | ✅ supported | `--nobest` |
@@ -152,7 +152,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `security` | ✅ supported | on install/upgrade; rejected for `state: absent` |
 | `skip_broken` | ✅ supported | `--skip-broken` |
 | `sslverify` | ✅ supported | `false` -> `--setopt=sslverify=0` |
-| `state` | ✅ supported | `present`/`installed`, `absent`/`removed`, `latest`; `absent` of a name that is only a provide removes the providing packages (`rpm -q --whatprovides`), like the brother |
+| `state` | ✅ supported | `present`/`installed`, `absent`/`removed`, `latest`; `absent` of a name that is only a provide removes the providing packages (`rpm -q --whatprovides`), like the original module |
 | `update_cache` | ✅ supported | `makecache`; a failure now fails the task; never `changed` |
 | `update_only` | ✅ supported | with `state: latest`, skip packages/groups that are not installed |
 | `use_backend` | ⚠ partial | `auto` picks dnf5, then dnf; `dnf`/`dnf4`/`yum4` -> `dnf`; `dnf5` -> `dnf5`; `yum` = `auto` |
@@ -160,7 +160,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.yum
 
-- Brother: `ansible.builtin.yum`
+- Original module: `ansible.builtin.yum`
 - Source: ansible-core 2.16 spec (2.22 redirects `yum` to `dnf`, so there is no 2.22 `yum` spec)
 - Coverage: **23 supported, 4 partial, 1 not supported yet, 1 n/a** of 29 options; module doc: [docs/bash.yum.md](bash.yum.md)
 
@@ -169,8 +169,8 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `use_backend` | ⚠ partial | `auto` picks dnf5, then dnf, then `yum`; `dnf`/`dnf4`/`yum4` -> `dnf`; `dnf5` -> `dnf5`; `yum` = `auto` |
 | `name` | ✅ supported | names, `name-version`, `"pkg >= 1.0"`, globs, `@group`; `.rpm` paths/URLs are always passed to the package manager |
 | `exclude` | ✅ supported | `--exclude=` |
-| `list` | ⚠ partial | returns the output lines of `list <arg>` as strings in `results` (brother returns dicts) |
-| `state` | ✅ supported | `present`/`installed`, `absent`/`removed`, `latest`; `absent` of a name that is only a provide removes the providing packages (`rpm -q --whatprovides`), like the brother |
+| `list` | ⚠ partial | returns the output lines of `list <arg>` as strings in `results` (original module returns dicts) |
+| `state` | ✅ supported | `present`/`installed`, `absent`/`removed`, `latest`; `absent` of a name that is only a provide removes the providing packages (`rpm -q --whatprovides`), like the original module |
 | `enablerepo` | ✅ supported |  |
 | `disablerepo` | ✅ supported |  |
 | `conf_file` | ✅ supported | `-c` (absolute path) |
@@ -187,7 +187,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `enable_plugin` | ✅ supported |  |
 | `disable_plugin` | ✅ supported |  |
 | `releasever` | ✅ supported |  |
-| `autoremove` | ✅ supported | may be used alone; `changed` only if the installed set changed; removals pass `--setopt=clean_requirements_on_remove=<autoremove>` like the brother, so unneeded dependencies stay unless `autoremove: true` |
+| `autoremove` | ✅ supported | may be used alone; `changed` only if the installed set changed; removals pass `--setopt=clean_requirements_on_remove=<autoremove>` like the original module, so unneeded dependencies stay unless `autoremove: true` |
 | `disable_excludes` | ✅ supported |  |
 | `download_only` | ✅ supported | `--downloadonly`, `--downloaddir=`; `changed` stays false for downloads |
 | `lock_timeout` | ⏳ not supported yet | dnf has no lock-wait option; it waits for the lock by itself |
@@ -198,7 +198,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.dpkg
 
-- Brother: `ansible.builtin.dpkg_selections`
+- Original module: `ansible.builtin.dpkg_selections`
 - Source: ansible-core 2.22.1
 - Coverage: **2 supported, 0 partial, 0 not supported yet, 0 n/a** of 2 options; module doc: [docs/bash.dpkg.md](bash.dpkg.md)
 
@@ -209,7 +209,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.deb822_repository
 
-- Brother: `ansible.builtin.deb822_repository`
+- Original module: `ansible.builtin.deb822_repository`
 - Source: ansible-core 2.22.1
 - Coverage: **19 supported, 0 partial, 5 not supported yet, 1 n/a** of 25 options; module doc: [docs/bash.deb822_repository.md](bash.deb822_repository.md)
 
@@ -243,7 +243,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.debconf
 
-- Brother: `ansible.builtin.debconf`
+- Original module: `ansible.builtin.debconf`
 - Source: ansible-core 2.22.1
 - Coverage: **5 supported, 0 partial, 0 not supported yet, 0 n/a** of 5 options; module doc: [docs/bash.debconf.md](bash.debconf.md)
 
@@ -257,7 +257,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.systemd
 
-- Brother: `ansible.builtin.systemd_service`
+- Original module: `ansible.builtin.systemd_service`
 - Source: ansible-core 2.22.1
 - Coverage: **7 supported, 1 partial, 1 not supported yet, 0 n/a** of 9 options; module doc: [docs/bash.systemd.md](bash.systemd.md)
 
@@ -275,7 +275,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.service
 
-- Brother: `ansible.builtin.service`
+- Original module: `ansible.builtin.service`
 - Source: ansible-core 2.22.1
 - Coverage: **3 supported, 0 partial, 5 not supported yet, 0 n/a** of 8 options; module doc: [docs/bash.service.md](bash.service.md)
 
@@ -292,7 +292,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.user
 
-- Brother: `ansible.builtin.user`
+- Original module: `ansible.builtin.user`
 - Source: ansible-core 2.22.1
 - Coverage: **16 supported, 1 partial, 23 not supported yet, 0 n/a** of 40 options; module doc: [docs/bash.user.md](bash.user.md)
 
@@ -341,7 +341,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.group
 
-- Brother: `ansible.builtin.group`
+- Original module: `ansible.builtin.group`
 - Source: ansible-core 2.22.1
 - Coverage: **6 supported, 0 partial, 3 not supported yet, 0 n/a** of 9 options; module doc: [docs/bash.group.md](bash.group.md)
 
@@ -359,7 +359,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.hostname
 
-- Brother: `ansible.builtin.hostname`
+- Original module: `ansible.builtin.hostname`
 - Source: ansible-core 2.22.1
 - Coverage: **1 supported, 1 partial, 0 not supported yet, 0 n/a** of 2 options; module doc: [docs/bash.hostname.md](bash.hostname.md)
 
@@ -370,18 +370,18 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.timezone
 
-- Brother: `community.general.timezone`
+- Original module: `community.general.timezone`
 - Source: community.general 14.1.0
 - Coverage: **1 supported, 0 partial, 1 not supported yet, 0 n/a** of 2 options; module doc: [docs/bash.timezone.md](bash.timezone.md)
 
 | option | status | note |
 |---|---|---|
-| `name` | ✅ supported | required here (brother: `name` or `hwclock`). Letters, digits, `_ + . / -`, no `..` |
+| `name` | ✅ supported | required here (original: `name` or `hwclock`). Letters, digits, `_ + . / -`, no `..` |
 | `hwclock` | ⏳ not supported yet |  |
 
 ### bash.reboot
 
-- Brother: `ansible.builtin.reboot`
+- Original module: `ansible.builtin.reboot`
 - Source: ansible-core 2.22.1 (an action plugin that runs on the controller)
 - Coverage: **1 supported, 1 partial, 7 not supported yet, 0 n/a** of 9 options; module doc: [docs/bash.reboot.md](bash.reboot.md)
 
@@ -399,7 +399,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.sysctl
 
-- Brother: `ansible.posix.sysctl`
+- Original module: `ansible.posix.sysctl`
 - Source: ansible.posix 2.2.2
 - Coverage: **7 supported, 0 partial, 0 not supported yet, 0 n/a** of 7 options; module doc: [docs/bash.sysctl.md](bash.sysctl.md)
 
@@ -415,7 +415,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.tuned
 
-- Brother: none (no Ansible module exists)
+- Original module: none (no Ansible module exists)
 - Source: own spec
 - Coverage: **2 supported, 0 partial, 0 not supported yet, 0 n/a** of 2 options; module doc: [docs/bash.tuned.md](bash.tuned.md)
 
@@ -426,7 +426,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.firewalld
 
-- Brother: `ansible.posix.firewalld`
+- Original module: `ansible.posix.firewalld`
 - Source: ansible.posix 2.2.2
 - Coverage: **13 supported, 1 partial, 4 not supported yet, 0 n/a** of 18 options; module doc: [docs/bash.firewalld.md](bash.firewalld.md)
 
@@ -443,17 +443,17 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `icmp_block_inversion` | ✅ supported | same as `masquerade` |
 | `zone` | ✅ supported |  |
 | `permanent` | ✅ supported | change the permanent configuration |
-| `immediate` | ✅ supported | change the runtime configuration. As in the brother, `immediate` becomes `true` when `permanent` is not true |
+| `immediate` | ✅ supported | change the runtime configuration. As in the original module, `immediate` becomes `true` when `permanent` is not true |
 | `state` | ⚠ partial | `enabled`, `disabled`. `present`/`absent` (zone create/delete) → `state=present is not supported yet` |
 | `timeout` | ⏳ not supported yet |  |
 | `forward` | ⏳ not supported yet |  |
-| `masquerade` | ✅ supported | `state` and the value are combined as in the brother: enabled iff (`state: enabled`) equals the value |
-| `offline` | ✅ supported | requires `permanent: true`; as in the brother it only applies when the daemon is not running (then `firewall-offline-cmd` edits the permanent config and `immediate` is dropped); with a running daemon the online path is used and `immediate` is honoured |
+| `masquerade` | ✅ supported | `state` and the value are combined as in the original module: enabled iff (`state: enabled`) equals the value |
+| `offline` | ✅ supported | requires `permanent: true`; as in the original module it only applies when the daemon is not running (then `firewall-offline-cmd` edits the permanent config and `immediate` is dropped); with a running daemon the online path is used and `immediate` is honoured |
 | `target` | ⏳ not supported yet |  |
 
 ### bash.selinux
 
-- Brother: `ansible.posix.selinux`
+- Original module: `ansible.posix.selinux`
 - Source: ansible.posix 2.2.2
 - Coverage: **3 supported, 0 partial, 1 not supported yet, 0 n/a** of 4 options; module doc: [docs/bash.selinux.md](bash.selinux.md)
 
@@ -466,7 +466,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.iptables
 
-- Brother: `ansible.builtin.iptables`
+- Original module: `ansible.builtin.iptables`
 - Source: ansible-core 2.22.1
 - Coverage: **25 supported, 2 partial, 19 not supported yet, 0 n/a** of 46 options; module doc: [docs/bash.iptables.md](bash.iptables.md)
 
@@ -482,7 +482,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `destination_ports` | ✅ supported | `-m multiport --dports a,b,c`, needs `protocol`, exclusive with `destination_port` |
 | `dst_range` | ⏳ not supported yet |  |
 | `flush` | ✅ supported | `-F [chain]`; idempotent (nothing to flush → unchanged). Cannot be combined with rule options or `policy` |
-| `fragment` | ⚠ partial | boolean → `-f` (brother takes a string with `!` negation) |
+| `fragment` | ⚠ partial | boolean → `-f` (original module takes a string with `!` negation) |
 | `gateway` | ✅ supported | `to_source` needs `jump: SNAT`, `to_destination` needs `jump: DNAT` |
 | `gid_owner` | ⏳ not supported yet |  |
 | `goto` | ⏳ not supported yet |  |
@@ -502,7 +502,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `policy` | ✅ supported | `iptables -P <chain> <ACCEPT\|DROP\|QUEUE\|RETURN>`; idempotent (reads `-S`) |
 | `protocol` | ✅ supported | name or number, `!` negation |
 | `reject_with` | ⏳ not supported yet |  |
-| `rule_num` | ✅ supported | with `action: insert`, default position **1** (brother). Rejected with `append` or `state: absent` |
+| `rule_num` | ✅ supported | with `action: insert`, default position **1** (original). Rejected with `append` or `state: absent` |
 | `set_counters` | ✅ supported | `to_source` needs `jump: SNAT`, `to_destination` needs `jump: DNAT` |
 | `set_dscp_mark` | ⏳ not supported yet |  |
 | `set_dscp_mark_class` | ⏳ not supported yet |  |
@@ -521,7 +521,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.rpm_key
 
-- Brother: `ansible.builtin.rpm_key`
+- Original module: `ansible.builtin.rpm_key`
 - Source: ansible-core 2.22.1
 - Coverage: **4 supported, 0 partial, 0 not supported yet, 0 n/a** of 4 options; module doc: [docs/bash.rpm_key.md](bash.rpm_key.md)
 
@@ -534,7 +534,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.yum_repository
 
-- Brother: `ansible.builtin.yum_repository`
+- Original module: `ansible.builtin.yum_repository`
 - Source: ansible-core 2.22.1
 - Coverage: **39 supported, 0 partial, 9 not supported yet, 0 n/a** of 48 options; module doc: [docs/bash.yum_repository.md](bash.yum_repository.md)
 
@@ -591,7 +591,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.subscription_manager
 
-- Brother: `community.general.redhat_subscription`
+- Original module: `community.general.redhat_subscription`
 - Source: community.general 14.1.0
 - Coverage: **7 supported, 3 partial, 16 not supported yet, 0 n/a** of 26 options; module doc: [docs/bash.subscription_manager.md](bash.subscription_manager.md)
 
@@ -601,7 +601,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `username` | ⚠ partial | password auth works only when the module runs as root (`use_sudo: false`); through sudo it is refused (see Security) |
 | `password` | ⚠ partial | password auth works only when the module runs as root (`use_sudo: false`); through sudo it is refused (see Security) |
 | `token` | ⏳ not supported yet |  |
-| `server_hostname` | ⚠ partial | `host[:port]` -> `register --serverurl=https://<host>/subscription` (the brother writes `server.hostname` into rhsm.conf) |
+| `server_hostname` | ⚠ partial | `host[:port]` -> `register --serverurl=https://<host>/subscription` (the original module writes `server.hostname` into rhsm.conf) |
 | `server_insecure` | ⏳ not supported yet |  |
 | `server_prefix` | ⏳ not supported yet |  |
 | `server_port` | ⏳ not supported yet |  |
@@ -626,21 +626,21 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.known_hosts
 
-- Brother: `ansible.builtin.known_hosts`
+- Original module: `ansible.builtin.known_hosts`
 - Source: ansible-core 2.22.1
 - Coverage: **4 supported, 1 partial, 0 not supported yet, 0 n/a** of 5 options; module doc: [docs/bash.known_hosts.md](bash.known_hosts.md)
 
 | option | status | note |
 |---|---|---|
 | `hash_host` | ✅ supported | `ssh-keygen -H`; an existing hashed entry with the same key is kept |
-| `key` | ⚠ partial | `<host> <type> <base64> [comment]` as in the brother; a bare `<type> <base64> [comment]` gets `name` prepended. `@cert-authority`/`@revoked` markers are not accepted |
-| `name` | ✅ supported | lower-cased like the brother; use `[host]:port` for non-22 ports; no comma lists |
-| `path` | ✅ supported | `~/` expanded; the directory must exist, as with the brother |
+| `key` | ⚠ partial | `<host> <type> <base64> [comment]` as in the original module; a bare `<type> <base64> [comment]` gets `name` prepended. `@cert-authority`/`@revoked` markers are not accepted |
+| `name` | ✅ supported | lower-cased like the original module; use `[host]:port` for non-22 ports; no comma lists |
+| `path` | ✅ supported | `~/` expanded; the directory must exist, as with the original module |
 | `state` | ✅ supported | `present`, `absent` |
 
 ### bash.get_url
 
-- Brother: `ansible.builtin.get_url`
+- Original module: `ansible.builtin.get_url`
 - Source: ansible-core 2.22.1
 - Coverage: **6 supported, 2 partial, 22 not supported yet, 0 n/a** of 30 options; module doc: [docs/bash.get_url.md](bash.get_url.md)
 
@@ -679,7 +679,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 
 ### bash.lineinfile
 
-- Brother: `ansible.builtin.lineinfile`
+- Original module: `ansible.builtin.lineinfile`
 - Source: ansible-core 2.22.1
 - Coverage: **6 supported, 1 partial, 15 not supported yet, 0 n/a** of 22 options; module doc: [docs/bash.lineinfile.md](bash.lineinfile.md)
 
@@ -688,7 +688,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `attributes` | ⏳ not supported yet |  |
 | `backrefs` | ⏳ not supported yet |  |
 | `backup` | ⏳ not supported yet |  |
-| `create` | ✅ supported | also creates missing parent directories, like the brother |
+| `create` | ✅ supported | also creates missing parent directories, like the original module |
 | `encoding` | ⏳ not supported yet | bytes are passed through unchanged |
 | `firstmatch` | ✅ supported | applies to `regexp` / `search_string` |
 | `group` | ⏳ not supported yet |  |
