@@ -1,8 +1,9 @@
 ---
 # Test playbook for bash.sysctl — sets a writable, non-critical kernel param
-# (vm.swappiness) on a default of 10, checks idempotency, then removes the
-# entry (state=absent) in a block/always. Non-destructive: value restored to
-# the original if it was non-default.
+# (vm.swappiness) live and in a scratch sysctl_file, checks idempotency, then
+# checks a slash-style name and a multi-value key against the scratch file only
+# (sysctl_set/reload off). block/always removes the scratch file and restores
+# the original live value. /etc/sysctl.conf is never touched.
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_sysctl.yml --module-path library
@@ -12,6 +13,7 @@
   vars:
     sys_param: vm.swappiness
     sys_value: "15"
+    sys_file: /tmp/bashmods_sysctl_test.conf
   tasks:
     - name: VALIDATE — check input vars
       ansible.builtin.assert:
@@ -20,7 +22,8 @@
           - sys_param is match('^[a-z0-9_.]+$')
           - sys_value is defined and sys_value | string | length > 0
           - sys_value | string is match('^[A-Za-z0-9_.:+/-]+([ ][A-Za-z0-9_.:+/-]+)*$')
-        fail_msg: "Invalid input: sys_param must match ^[a-z0-9_.]+$ (got '{{ sys_param | default('undefined') }}'); sys_value must be a non-empty value of letters, digits and _.:+/- separated by single spaces, with no shell metacharacters (got '{{ sys_value | default('undefined') }}'). Nothing was changed."
+          - sys_file is string and sys_file is match('^/(var/)?tmp/[A-Za-z0-9._-]+$')
+        fail_msg: "Invalid input: sys_file must be a file directly under /tmp or /var/tmp (it is deleted at cleanup); sys_param must match ^[a-z0-9_.]+$ (got '{{ sys_param | default('undefined') }}'); sys_value must be a non-empty value of letters, digits and _.:+/- separated by single spaces, with no shell metacharacters (got '{{ sys_value | default('undefined') }}'). Nothing was changed."
         quiet: true
 
     # ---- Negative tests: bad input must be rejected before any change ----
@@ -154,27 +157,23 @@
       changed_when: false
       failed_when: false
 
-    - name: Record whether the default sysctl config file already exists
-      ansible.builtin.stat:
-        path: /etc/sysctl.d/99-ansible.conf
-      become: true
-      register: sc_file
-
     - block:
         - name: bash.sysctl — set {{ sys_param }}={{ sys_value }} (run1, expect changed)
           bash.sysctl:
             name: "{{ sys_param }}"
             value: "{{ sys_value }}"
-            state: present
+            sysctl_file: "{{ sys_file }}"
             sysctl_set: true
+            reload: false
           register: sc_r1
 
         - name: bash.sysctl — set same value (idempotent)
           bash.sysctl:
             name: "{{ sys_param }}"
             value: "{{ sys_value }}"
-            state: present
+            sysctl_file: "{{ sys_file }}"
             sysctl_set: true
+            reload: false
           register: sc_r2
 
         - name: ASSERT — set changed first, idempotent after
@@ -184,21 +183,49 @@
               - sc_r2 is not changed and sc_r2 is success
             fail_msg: "bash.sysctl test failed"
 
-      always:
-        - name: CLEANUP — remove entry from config (always)
-          bash.sysctl:
-            name: "{{ sys_param }}"
-            state: absent
-          failed_when: false
-
-        - name: CLEANUP — remove default config file if the test created it and only the module header is left (always)
-          ansible.builtin.shell: |
-            f=/etc/sysctl.d/99-ansible.conf
-            if [ -f "$f" ] && ! grep -qvE '^[[:space:]]*(#.*)?$' "$f"; then rm -f "$f" && echo removed; fi
+        # Regressions below only touch the scratch file (sysctl_set/reload off).
+        - name: Seed scratch file (slash-name and multi-value fixtures)
+          ansible.builtin.copy:
+            content: "# header\nnet.ipv4.ip_forward = 0\nnet.ipv4.ip_local_port_range = 32768\t60999\n"
+            dest: "{{ sys_file }}"
+            mode: "0644"
           become: true
-          when: not (sc_file.stat.exists | default(true))
-          register: sc_rmfile
-          changed_when: "'removed' in sc_rmfile.stdout"
+
+        - name: bash.sysctl — slash-style name (used to corrupt the file via sed)
+          bash.sysctl:
+            name: net/ipv4/ip_forward
+            value: "1"
+            sysctl_file: "{{ sys_file }}"
+            reload: false
+          register: sc_slash
+
+        - name: bash.sysctl — multi-value key given with a space (file has a tab)
+          bash.sysctl:
+            name: net.ipv4.ip_local_port_range
+            value: "32768 60999"
+            sysctl_file: "{{ sys_file }}"
+            reload: false
+          register: sc_multi
+
+        - name: Read scratch file
+          ansible.builtin.slurp:
+            src: "{{ sys_file }}"
+          register: sc_body
+
+        - name: ASSERT — slash name normalised in place, multi-value unchanged
+          ansible.builtin.assert:
+            that:
+              - sc_slash is changed
+              - sc_multi is not changed
+              - (sc_body.content | b64decode) == "# header\nnet.ipv4.ip_forward=1\nnet.ipv4.ip_local_port_range = 32768\t60999\n"
+            fail_msg: "bash.sysctl file test failed: {{ sc_body.content | b64decode }}"
+
+      always:
+        - name: CLEANUP — remove scratch sysctl file (always)
+          ansible.builtin.file:
+            path: "{{ sys_file }}"
+            state: absent
+          become: true
           failed_when: false
 
         - name: CLEANUP — restore original live value (always)

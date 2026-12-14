@@ -1,10 +1,13 @@
 ---
 # Test playbook for bash.dnf — covers install (single + multiple), latest,
 # idempotency, absent + idempotent absent, update_cache, and autoremove.
-# Self-reverts: removes the installed test package + runs autoremove at the end.
+# Self-reverts: removes only the packages this test installed itself (always block).
+# Nothing that was already installed before the test is removed; the test is skipped
+# when the test package is already present. autoremove is only run when the host has
+# no unneeded packages beforehand (it would otherwise remove pre-existing orphans).
 #
-# NOTE: curl is a hard dependency of bash.get_url / bash.rpm_key, so it is
-# NOT used as a test package. wget is used instead (safe + ubiquitous).
+# NOTE: wget is used as the test package (not curl — curl is a hard dependency
+# of bash.get_url / bash.rpm_key, so it is not exercised here).
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_dnf.yml --module-path library --limit redhat
@@ -67,7 +70,7 @@
         that:
           - neg_name is failed
           - neg_name is not changed
-          - "'one of name, list, autoremove is required' in neg_name.msg"
+          - "'one of name, list, update_cache, autoremove is required' in neg_name.msg"
         fail_msg: "expected validation failure, got: {{ neg_name }}"
         quiet: true
 
@@ -85,22 +88,6 @@
           - neg_bool is not changed
           - "'skip_broken must be a boolean' in neg_bool.msg"
         fail_msg: "expected validation failure, got: {{ neg_bool }}"
-        quiet: true
-
-    - name: NEG bash.dnf — rejects non-integer lock_timeout
-      bash.dnf:
-        name: nonexistent-neg-test
-        state: present
-        lock_timeout: abc
-      register: neg_int
-      ignore_errors: true
-    - name: NEG ASSERT — non-integer lock_timeout rejected
-      ansible.builtin.assert:
-        that:
-          - neg_int is failed
-          - neg_int is not changed
-          - "'lock_timeout must be a non-negative integer' in neg_int.msg"
-        fail_msg: "expected validation failure, got: {{ neg_int }}"
         quiet: true
 
     - name: NEG bash.dnf — rejects relative conf_file
@@ -167,80 +154,158 @@
         fail_msg: "expected validation failure, got: {{ neg_unknown }}"
         quiet: true
 
-    - name: BASELINE — ensure test package is absent (clean start)
+    - name: NEG bash.dnf — lock_timeout is not supported yet
       bash.dnf:
-        name: "{{ test_pkg }}"
-        state: absent
-      failed_when: false
-  tasks:
-    - name: bash.dnf — install {{ test_pkg }} (run1, expect changed)
-      bash.dnf:
-        name: "{{ test_pkg }}"
-        state: present
-      register: dnf_r1
-
-    - name: bash.dnf — install {{ test_pkg }} (idempotent)
-      bash.dnf:
-        name: "{{ test_pkg }}"
-        state: present
-      register: dnf_r2
-
-    - name: bash.dnf — install multiple {{ test_pkg }},curl
-      bash.dnf:
-        name: "{{ test_pkg }},curl"
-        state: present
-      register: dnf_multi
-
-    - name: bash.dnf — update {{ test_pkg }} to latest
-      bash.dnf:
-        name: "{{ test_pkg }}"
-        state: latest
-      register: dnf_latest
-
-    - name: bash.dnf — update_cache only (no-op transaction)
-      bash.dnf:
-        name: "{{ test_pkg }}"
-        state: present
-        update_cache: true
-      register: dnf_cache
-
-    - name: bash.dnf — autoremove leaf dependencies
-      bash.dnf:
-        autoremove: true
-      register: dnf_autoremove
-
-    - name: bash.dnf — remove {{ test_pkg }} (run1, expect changed)
-      bash.dnf:
-        name: "{{ test_pkg }}"
-        state: absent
-      register: dnf_wget_rm
-
-    - name: bash.dnf — remove {{ test_pkg }} (idempotent)
-      bash.dnf:
-        name: "{{ test_pkg }}"
-        state: absent
-      register: dnf_wget_rm2
-
-    - name: ASSERT — changed on first install, idempotent on re-run, no failures
+        name: nonexistent-neg-test
+        lock_timeout: 10
+      register: neg_lock
+      ignore_errors: true
+    - name: NEG ASSERT — lock_timeout rejected with the not-supported message
       ansible.builtin.assert:
         that:
-          - dnf_r1 is changed and dnf_r1 is success
-          - dnf_r2 is not changed and dnf_r2 is success
-          - dnf_multi is success
-          - dnf_cache is success
-          - dnf_autoremove is success
-          - dnf_wget_rm is changed and dnf_wget_rm is success
-          - dnf_wget_rm2 is not changed and dnf_wget_rm2 is success
-        fail_msg: "bash.dnf test failed — see registered results above"
+          - neg_lock is failed
+          - neg_lock is not changed
+          - neg_lock.msg == 'lock_timeout is not supported yet (see docs/COVERAGE.md)'
+        fail_msg: "expected 'not supported yet' failure, got: {{ neg_lock }}"
+        quiet: true
 
-  post_tasks:
-    - name: CLEANUP — remove test package
-      bash.dnf:
-        name: "{{ test_pkg }}"
-        state: absent
+    - name: PRECHECK — is the test package already installed? (it is then never removed)
+      ansible.builtin.command: rpm -q {{ test_pkg }}
+      register: pkg_pre
+      changed_when: false
       failed_when: false
+    - name: PRECHECK — is the second test package (tree) already installed?
+      ansible.builtin.command: rpm -q tree
+      register: tree_pre
+      changed_when: false
+      failed_when: false
+    - name: PRECHECK — unneeded packages that exist before the test (autoremove would remove them)
+      ansible.builtin.shell: "command -v dnf >/dev/null 2>&1 && dnf -q repoquery --unneeded 2>/dev/null"
+      register: orphans_pre
+      changed_when: false
+      failed_when: false
+    - name: SET FACT — what this test may touch
+      ansible.builtin.set_fact:
+        test_pkg_preinstalled: "{{ pkg_pre.rc == 0 }}"
+        tree_preinstalled: "{{ tree_pre.rc == 0 }}"
+        autoremove_safe: "{{ orphans_pre.rc == 0 and (orphans_pre.stdout | trim) == '' }}"
+    - name: SKIP NOTICE — test package already installed
+      ansible.builtin.debug:
+        msg: "{{ test_pkg }} is already installed on this host; the install/remove tests are skipped so it is not removed"
+      when: test_pkg_preinstalled | bool
+    - name: SKIP NOTICE — autoremove tests
+      ansible.builtin.debug:
+        msg: "autoremove is not tested: unneeded packages already exist (or they cannot be listed); autoremove would remove them"
+      when: not (autoremove_safe | bool)
+  tasks:
+    - when: not (test_pkg_preinstalled | bool)
+      block:
+        - name: bash.dnf — install {{ test_pkg }} (run1, expect changed)
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: present
+          register: dnf_r1
 
-    - name: CLEANUP — autoremove
-      bash.dnf:
-        autoremove: true
-      failed_when: false
+        - name: bash.dnf — install {{ test_pkg }} (idempotent)
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: present
+          register: dnf_r2
+
+        - name: bash.dnf — install multiple {{ test_pkg }},tree
+          bash.dnf:
+            name: "{{ test_pkg }},tree"
+            state: present
+          register: dnf_multi
+
+        - name: bash.dnf — update {{ test_pkg }} to latest
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: latest
+          register: dnf_latest
+
+        - name: bash.dnf — state=latest is idempotent when already newest
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: latest
+          register: dnf_latest2
+
+        - name: bash.dnf — update_cache with a package op (a failing makecache now fails the task)
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: present
+            update_cache: true
+          register: dnf_cache
+
+        - name: bash.dnf — validate_certs=false must not disable GPG checks (still works)
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: present
+            validate_certs: false
+          register: dnf_certs
+
+        - name: bash.dnf — autoremove (may or may not change)
+          bash.dnf:
+            autoremove: true
+          register: dnf_autoremove
+          when: autoremove_safe | bool
+
+        - name: bash.dnf — autoremove again (nothing left, idempotent)
+          bash.dnf:
+            autoremove: true
+          register: dnf_autoremove2
+          when: autoremove_safe | bool
+
+        - name: bash.dnf — remove {{ test_pkg }} (run1, expect changed)
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: absent
+          register: dnf_wget_rm
+
+        - name: bash.dnf — remove {{ test_pkg }} (idempotent)
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: absent
+          register: dnf_wget_rm2
+
+        - name: bash.dnf — state=latest installs a missing package (was a plain update)
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: latest
+          register: dnf_latest_new
+
+        - name: bash.dnf — remove {{ test_pkg }} again
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: absent
+
+        - name: ASSERT — changed on first install, idempotent on re-run, no failures
+          ansible.builtin.assert:
+            that:
+              - dnf_r1 is changed and dnf_r1 is success
+              - dnf_r2 is not changed and dnf_r2 is success
+              - dnf_multi is success
+              - dnf_cache is success and dnf_cache is not changed
+              - dnf_certs is success and dnf_certs is not changed
+              - dnf_latest2 is success and dnf_latest2 is not changed
+              - not (autoremove_safe | bool) or (dnf_autoremove2 is success and dnf_autoremove2 is not changed)
+              - dnf_latest_new is changed and dnf_latest_new is success
+              - not (autoremove_safe | bool) or dnf_autoremove is success
+              - dnf_wget_rm is changed and dnf_wget_rm is success
+              - dnf_wget_rm2 is not changed and dnf_wget_rm2 is success
+            fail_msg: "bash.dnf test failed — see registered results above"
+
+      always:
+        - name: CLEANUP — remove the test package only if this test installed it
+          bash.dnf:
+            name: "{{ test_pkg }}"
+            state: absent
+          when: not (test_pkg_preinstalled | bool)
+          failed_when: false
+
+        - name: CLEANUP — remove tree only if this test installed it
+          bash.dnf:
+            name: tree
+            state: absent
+          when: not (test_pkg_preinstalled | bool) and not (tree_preinstalled | bool)
+          failed_when: false

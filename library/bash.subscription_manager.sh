@@ -109,66 +109,25 @@ fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.subscription_manager
-# description: Manage Red Hat Subscription Manager registration — pure Bash
-#   replacement for community.general.redhat_subscription. Registers/unregisters
-#   with RHSM, optionally attaches pools, sets release, and enables repos. Calls
-#   sudo -n internally when running as non-root. No reliance on Ansible become.
+# description: Registers/unregisters a system with Red Hat Subscription Management — pure Bash.
+#   Callable as `bash.subscription_manager:` in Ansible playbooks. Mirrors
+#   community.general.redhat_subscription (subset, see docs/COVERAGE.md).
+#   Calls sudo -n internally when running as non-root (every subscription-manager
+#   call goes through it, including the read-only identity/list/release --show).
 # options:
-#   state:
-#     description: present = register (and optionally attach/repos/release), absent = unregister.
-#     required: false
-#     type: str
-#     default: "present"
-#     choices: ["present", "absent"]
-#   username:
-#     description: RHSM account username (for password-based registration).
-#     required: false
-#     type: str
-#   password:
-#     description: RHSM account password.
-#     required: false
-#     type: str
-#   activationkey:
-#     description: Activation key (used with org_id instead of user/pass).
-#     required: false
-#     type: str
-#   org_id:
-#     description: Organization ID (required with activationkey, optional otherwise).
-#     required: false
-#     type: str
-#   pool:
-#     description: Pool ID to attach (comma-separated list supported).
-#     required: false
-#     type: str
-#   auto_attach:
-#     description: Auto-attach compatible subscriptions.
-#     required: false
-#     type: bool
-#     default: false
-#   release:
-#     description: Set the OS release version (e.g. 9.2).
-#     required: false
-#     type: str
-#   repos:
-#     description: Comma-separated list of repo ids to enable.
-#     required: false
-#     type: str
-#   server_hostname:
-#     description: Subscription server hostname.
-#     required: false
-#     type: str
-#   force_register:
-#     description: Re-register even if already registered.
-#     required: false
-#     type: bool
-#     default: false
-#   use_sudo:
-#     description: Sudo policy — auto (sudo -n when non-root), true (force), false (never).
-#     required: false
-#     type: str
-#     default: "auto"
-#
-# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.args.
+#   state: present (default; register) | absent (unregister)
+#   username, password: credentials. password is REFUSED when the module runs
+#     through sudo (it would be visible in ps and sudo logs): use activationkey+org_id.
+#   activationkey, org_id: key based registration
+#   auto_attach: bool;  force_register: bool (unregister first);  release: str
+#   pool_ids: list of "<id>" or "<id>:<quantity>" to attach
+#   server_hostname: host[:port] -> register --serverurl=https://host[:port]/subscription
+#   use_sudo: auto (default) | true | false
+#   Rejected with "<option> is not supported yet (see docs/COVERAGE.md)":
+#   token, server_insecure, server_prefix, server_port, rhsm_baseurl, rhsm_repo_ca_cert,
+#   server_proxy_hostname, server_proxy_scheme, server_proxy_port, server_proxy_user,
+#   server_proxy_password, environment, consumer_type, consumer_name, consumer_id, syspurpose
+
 set -uo pipefail
 
 MODULE_NAME="bash.subscription_manager"
@@ -176,310 +135,256 @@ CHANGED=false
 FAILED=false
 MSG=""
 RC=0
-STATE="present"
-USERNAME=""
-PASSWORD=""
-ACTIVATIONKEY=""
-ORG_ID=""
-POOL=""
-AUTO_ATTACH=false
-RELEASE=""
-REPOS=""
-SERVER_HOSTNAME=""
-FORCE_REGISTER=false
-SERVER_INSECURE=false # accepted, not implemented
-USE_SUDO="auto"
+RESULTS=()
+SUDO_PREFIX=""
+declare -A SUPPLIED=()
 
-# ---- Helpers (shared boilerplate, no jq dependency) ----
+state="present"
+username=""
+password=""
+activationkey=""
+org_id=""
+auto_attach=false
+force_register=false
+release=""
+pool_ids=""
+server_hostname=""
+use_sudo="auto"
+
+_STR_KEYS=" state username password activationkey org_id release pool_ids server_hostname use_sudo "
+_BOOL_KEYS=" auto_attach force_register "
+
 jq_safe() {
-  local s="$1"
+  local s="$1" LC_ALL=C
+  # never echo secrets
+  [ -n "$password" ] && s="${s//"$password"/********}"
+  [ -n "$activationkey" ] && s="${s//"$activationkey"/********}"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
-}
-# Emit true/false as JSON literals; anything else (e.g. an invalid bool) as a quoted string.
-jq_bool() { case "$1" in true|false) printf '%s' "$1" ;; *) jq_safe "$1" ;; esac; }
-command_exists() { command -v "$1" >/dev/null 2>&1; }
-
-detect_sudo() {
-  SUDO_PREFIX=""
-  case "$USE_SUDO" in
-    false) SUDO_PREFIX="" ;;
-    true)  SUDO_PREFIX="sudo" ;;
-    auto|*)
-      if [ "$(id -u)" -ne 0 ]; then
-        if command_exists sudo; then
-          if sudo -n true >/dev/null 2>&1; then SUDO_PREFIX="sudo -n"; else SUDO_PREFIX="sudo"; fi
-        else
-          FAILED=true; MSG="Running as non-root but sudo is unavailable. Install sudo or set use_sudo=false."; emit_result
-        fi
-      fi ;;
-  esac
-}
-
-run_cmd() {
-  # Check mode: every run_cmd call changes the system, so skip it.
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then RUN_STDOUT=""; RUN_RC=0; return 0; fi
-  RUN_STDOUT="$("$@" 2>&1)"; RUN_RC=$?
 }
 
 emit_result() {
-  local out
-  out="{"
-  out+="\"changed\": $CHANGED,"
-  out+="\"failed\": $FAILED,"
-  out+="\"msg\": $(jq_safe "$MSG")"
-  out+=",\"rc\": $RC"
-  out+=",\"invocation\": {\"args\": {"
-  out+="\"state\": $(jq_safe "$STATE")"
-  out+=",\"username\": $(jq_safe "$USERNAME")"
-  out+=",\"activationkey\": $(jq_safe "$ACTIVATIONKEY")"
-  out+=",\"org_id\": $(jq_safe "$ORG_ID")"
-  out+=",\"pool\": $(jq_safe "$POOL")"
-  out+=",\"auto_attach\": $(jq_bool "$AUTO_ATTACH")"
-  out+=",\"release\": $(jq_safe "$RELEASE")"
-  out+=",\"repos\": $(jq_safe "$REPOS")"
-  out+=",\"server_hostname\": $(jq_safe "$SERVER_HOSTNAME")"
-  out+=",\"force_register\": $(jq_bool "$FORCE_REGISTER")"
-  out+=",\"use_sudo\": $(jq_safe "$USE_SUDO")"
-  out+="}}"
-  out+="}"
+  local out first=true k r
+  out="{\"changed\": $CHANGED, \"failed\": $FAILED, \"msg\": $(jq_safe "$MSG"), \"rc\": $RC"
+  if [ ${#RESULTS[@]} -gt 0 ]; then
+    out+=", \"results\": ["
+    for r in "${RESULTS[@]}"; do
+      $first || out+=", "
+      first=false
+      out+="$(jq_safe "$r")"
+    done
+    out+="]"
+  fi
+  out+=", \"invocation\": {\"module_args\": {"
+  first=true
+  for k in $_STR_KEYS $_BOOL_KEYS; do
+    [ -n "${SUPPLIED[$k]:-}" ] || continue
+    $first || out+=", "
+    first=false
+    case "$k" in
+      password|activationkey) out+="\"$k\": \"********\"" ;;
+      auto_attach|force_register) if [[ "${!k}" == true || "${!k}" == false ]]; then out+="\"$k\": ${!k}"; else out+="\"$k\": $(jq_safe "${!k}")"; fi ;;
+      *) out+="\"$k\": $(jq_safe "${!k}")" ;;
+    esac
+  done
+  out+="}}}"
   printf '%s\n' "$out"
   [ "$FAILED" = true ] && exit 1
   exit 0
 }
 
-# Same mapping as before validation existed: only 1/yes/true/True/TRUE are true
-# (so 'on', 'Yes', 'YES' stay false); other recognisable booleans are false; garbage is INVALID.
-_norm_bool() {
-  case "$1" in 1|yes|true|True|TRUE) echo true; return ;; esac
-  case "${1,,}" in false|no|off|on|yes|true|0) echo false;; *) echo INVALID;; esac
+fail() {
+  FAILED=true
+  MSG="$1"
+  [ "$RC" -eq 0 ] && RC=1
+  emit_result
 }
 
-# ---- Parse arguments (positional key=value) ----
-for arg in "$@"; do
-  case "$arg" in
-    *=*) key="${arg%%=*}"; val="${arg#*=}" ;;
-    *) continue ;;
-  esac
-  case "$key" in
-    state) STATE="$val" ;;
-    username) USERNAME="$val" ;;
-    password) PASSWORD="$val" ;;
-    activationkey) ACTIVATIONKEY="$val" ;;
-    org_id) ORG_ID="$val" ;;
-    pool) POOL="$val" ;;
-    auto_attach) AUTO_ATTACH="$val" ;;
-    release) RELEASE="$val" ;;
-    repos) REPOS="$val" ;;
-    server_hostname) SERVER_HOSTNAME="$val" ;;
-    force_register) FORCE_REGISTER="$val" ;;
-    server_insecure) SERVER_INSECURE="$val" ;; # accepted, not implemented
-    use_sudo) USE_SUDO="$val" ;;
+# ---- Parse arguments ----
+_unknown=()
+_notyet=()
+for _arg in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  _k="${_arg%%=*}"
+  _v="${_arg#*=}"
+  case "$_k" in
+    token|server_insecure|server_prefix|server_port|rhsm_baseurl|rhsm_repo_ca_cert|server_proxy_hostname|\
+    server_proxy_scheme|server_proxy_port|server_proxy_user|server_proxy_password|environment|\
+    consumer_type|consumer_name|consumer_id|syspurpose)
+      _notyet+=("$_k") ;;
+    _ansible_*) ;;
+    *)
+      if [[ "$_STR_KEYS$_BOOL_KEYS" == *" $_k "* ]]; then
+        printf -v "$_k" '%s' "$_v"
+        SUPPLIED[$_k]=1
+      else
+        _unknown+=("$_k")
+      fi
+      ;;
   esac
 done
 
 # ---- Validate input (before any host access) ----
-_unknown=""
-for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
-  case "${_a%%=*}" in
-    state|username|password|activationkey|org_id|pool|auto_attach|release|repos|server_hostname|force_register|use_sudo) ;;
-    server_insecure) ;; # accepted, not implemented
-    *) case ", $_unknown, " in *", ${_a%%=*}, "*) ;; *) _unknown+="${_unknown:+, }${_a%%=*}" ;; esac ;;
-  esac
-done
-[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
+if [ ${#_unknown[@]} -gt 0 ]; then
+  _u="${_unknown[*]}"
+  fail "Unsupported parameter(s): ${_u// /, }"
+fi
+if [ ${#_notyet[@]} -gt 0 ]; then
+  fail "${_notyet[0]} is not supported yet (see docs/COVERAGE.md)"
+fi
 
-case "$STATE" in
+case "$state" in
   present|absent) ;;
-  *) FAILED=true; MSG="state must be one of: present, absent; got '$STATE'"; emit_result ;;
+  *) fail "state must be one of: present, absent; got '$state'" ;;
 esac
-
-case "${USE_SUDO,,}" in
-  auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
-  yes) USE_SUDO=true ;;
-  no) USE_SUDO=false ;;
-  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'"; emit_result ;;
+case "${use_sudo,,}" in
+  auto|true|false) use_sudo="${use_sudo,,}" ;;
+  yes) use_sudo=true ;;
+  no) use_sudo=false ;;
+  *) fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
 esac
-
-for _b in AUTO_ATTACH FORCE_REGISTER SERVER_INSECURE; do
-  _v="${!_b}"
-  [ -n "$_v" ] || _v=false
-  _n=$(_norm_bool "$_v")
-  if [ "$_n" = INVALID ]; then
-    _p="${_b,,}"
-    FAILED=true; MSG="$_p must be a boolean (true/false/yes/no); got '$_v'"; emit_result
-  fi
-  printf -v "$_b" '%s' "$_n"
+for _b in $_BOOL_KEYS; do
+  case "${!_b,,}" in
+    true|yes|on|1) printf -v "$_b" true ;;
+    false|no|off|0|"") printf -v "$_b" false ;;
+    *) fail "$_b must be a boolean (true/false/yes/no); got '${!_b}'" ;;
+  esac
 done
-
-for _b in USERNAME PASSWORD ACTIVATIONKEY ORG_ID POOL RELEASE REPOS SERVER_HOSTNAME; do
+for _b in username password activationkey org_id release pool_ids server_hostname; do
   case "${!_b}" in
-    *$'\n'*) FAILED=true; MSG="${_b,,} must be a single line without newlines"; emit_result ;;
+    *$'\n'*) fail "$_b must be a single line without newlines" ;;
   esac
 done
 
-if [ "$STATE" = present ]; then
-  if [ -n "$ACTIVATIONKEY" ]; then
-    # Without force_register an already-registered host never registers, so the
-    # org_id requirement is enforced later (after the registered check).
-    if [ "$FORCE_REGISTER" = true ]; then
-      [ -n "$ORG_ID" ] || { FAILED=true; MSG="activationkey requires org_id"; emit_result; }
-    fi
-  elif [ "$FORCE_REGISTER" = true ]; then
-    # Credentials are only needed when a registration will happen. Without
-    # force_register an already-registered host just reconciles release/repos,
-    # so the requirement is enforced later (after the registered check).
-    [ -n "$USERNAME" ] || { FAILED=true; MSG="username is required when force_register=true (unless activationkey is set)"; emit_result; }
-    [ -n "$PASSWORD" ] || { FAILED=true; MSG="password is required when force_register=true (unless activationkey is set)"; emit_result; }
+if [ "$state" = present ]; then
+  if [ -n "$activationkey" ]; then
+    [ "$force_register" != true ] || [ -n "$org_id" ] || fail "activationkey requires org_id"
+  elif [ "$force_register" = true ]; then
+    [ -n "$username" ] || fail "username is required when force_register=true (unless activationkey is set)"
+    [ -n "$password" ] || fail "password is required when force_register=true (unless activationkey is set)"
   fi
 fi
 
-for _b in POOL REPOS; do
-  if [ -n "${!_b}" ]; then
-    IFS=',' read -ra _items <<< "${!_b}"
-    for _i in "${_items[@]}"; do
-      _i="${_i#"${_i%%[![:space:]]*}"}"; _i="${_i%"${_i##*[![:space:]]}"}"
-      case "$_i" in
-        *[[:space:]]*) FAILED=true; MSG="${_b,,} must be a comma-separated list of items without whitespace; got '${!_b}'"; emit_result ;;
-      esac
-    done
-  fi
-done
-
-if [ -n "$RELEASE" ]; then
-  _re='^[0-9A-Za-z.]+$'
-  [[ "$RELEASE" =~ $_re ]] || { FAILED=true; MSG="release must be a version such as 9, 9.2 or 7Server; got '$RELEASE'"; emit_result; }
+_pools=()
+if [ -n "$pool_ids" ]; then
+  IFS=',' read -ra _items <<< "$pool_ids"
+  for _i in "${_items[@]}"; do
+    _i="${_i#"${_i%%[![:space:]]*}"}"; _i="${_i%"${_i##*[![:space:]]}"}"
+    [ -z "$_i" ] && continue
+    [[ "$_i" =~ ^[0-9A-Za-z]+(:[0-9]+)?$ ]] || fail "pool_ids must be pool ids or id:quantity without whitespace; got '$_i'"
+    _pools+=("$_i")
+  done
 fi
 
-if [ -n "$SERVER_HOSTNAME" ]; then
+if [ -n "$release" ]; then
+  [[ "$release" =~ ^[0-9A-Za-z.]+$ ]] || fail "release must be a version such as 9, 9.2 or 7Server; got '$release'"
+fi
+
+if [ -n "$server_hostname" ]; then
   _re='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
-  _sh_host="${SERVER_HOSTNAME%:*}"; _sh_port=""
-  case "$SERVER_HOSTNAME" in *:*) _sh_port="${SERVER_HOSTNAME##*:}" ;; *) _sh_host="$SERVER_HOSTNAME" ;; esac
-  [[ "$_sh_host" =~ $_re ]] || { FAILED=true; MSG="server_hostname must be a valid hostname (RFC 1123) with optional :port; got '$SERVER_HOSTNAME'"; emit_result; }
+  _sh_host="$server_hostname"; _sh_port=""
+  case "$server_hostname" in *:*) _sh_host="${server_hostname%:*}"; _sh_port="${server_hostname##*:}" ;; esac
+  [[ "$_sh_host" =~ $_re ]] || fail "server_hostname must be a valid hostname (RFC 1123) with optional :port; got '$server_hostname'"
   if [ -n "$_sh_port" ]; then
-    { [[ "$_sh_port" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$_sh_port))" -ge 1 ] && [ "$((10#$_sh_port))" -le 65535 ]; } || { FAILED=true; MSG="server_hostname port must be 1-65535; got '$SERVER_HOSTNAME'"; emit_result; }
+    { [[ "$_sh_port" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$_sh_port))" -ge 1 ] && [ "$((10#$_sh_port))" -le 65535 ]; } || fail "server_hostname port must be 1-65535; got '$_sh_port'"
   fi
 fi
 
-detect_sudo
-
-if ! command_exists subscription-manager; then
-  FAILED=true; MSG="The 'subscription-manager' command is required but not found on this system."; emit_result
+# ---- sudo (always -n) ----
+if [ "$use_sudo" = true ] || { [ "$use_sudo" = auto ] && [ "$(id -u)" -ne 0 ]; }; then
+  command -v sudo >/dev/null 2>&1 || fail "sudo is required (use_sudo=$use_sudo, not root) but is not installed. Run as root or set use_sudo=false."
+  SUDO_PREFIX="sudo -n"
 fi
+command -v subscription-manager >/dev/null 2>&1 || fail "The 'subscription-manager' command is required but not found on this system."
 
-# Is the system currently registered?
+# sm <args...>: run subscription-manager (via sudo -n); output in SM_OUT, rc returned
+SM_OUT=""
+sm() {
+  local rc=0
+  # shellcheck disable=SC2086
+  SM_OUT="$($SUDO_PREFIX subscription-manager "$@" 2>&1)" || rc=$?
+  return "$rc"
+}
+# sm_fail <what>: abort with the (masked) tool output
+sm_fail() { RC=1; fail "subscription-manager $1 failed: ${SM_OUT:-no output}"; }
+
+check=false
+[ "${ANSIBLE_CHECK_MODE:-false}" = true ] && check=true
+
 registered=false
-if $SUDO_PREFIX subscription-manager status >/dev/null 2>&1; then
-  registered=true
-fi
+sm identity && registered=true
 
-# =====================================================================
-# State: absent — unregister
-# =====================================================================
-if [ "$STATE" = "absent" ]; then
-  if [ "$registered" = "false" ]; then
-    CHANGED=false; MSG="System already unregistered."; emit_result
-  fi
-  run_cmd $SUDO_PREFIX subscription-manager unregister
-  if [ "$RUN_RC" -ne 0 ]; then
-    FAILED=true; RC="$RUN_RC"; MSG="subscription-manager unregister failed: $RUN_STDOUT"; emit_result
-  fi
-  CHANGED=true; MSG="System unregistered from RHSM."; emit_result
-fi
-
-# =====================================================================
-# State: present — register (+ optional attach/repos/release)
-# =====================================================================
-if [ "$registered" = "true" ] && [ "$FORCE_REGISTER" = "false" ]; then
-  CHANGED=false; MSG="System already registered."
-  # Still reconcile release/repos if requested.
-  changed_any=false
-  if [ -n "$RELEASE" ]; then
-    cur_rel="$($SUDO_PREFIX subscription-manager release --show 2>/dev/null | sed -n 's/.*:[[:space:]]*//p')"
-    if [ "$cur_rel" != "$RELEASE" ]; then
-      if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-        changed_any=true
-      else
-        $SUDO_PREFIX subscription-manager release --set="$RELEASE" >/dev/null 2>&1 && changed_any=true
-      fi
-    fi
-  fi
-  if [ -n "$REPOS" ]; then
-    IFS=',' read -ra repo_list <<< "$REPOS"
-    for r in "${repo_list[@]}"; do
-      r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-      [ -z "$r" ] && continue
-      cur="$($SUDO_PREFIX subscription-manager repos --list-enabled 2>/dev/null | awk -F': ' "/Repo ID:/{print \$2}")"
-      if ! printf '%s\n' "$cur" | grep -qx "$r"; then
-        if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-          changed_any=true
-        else
-          $SUDO_PREFIX subscription-manager repos --enable="$r" >/dev/null 2>&1 && changed_any=true
-        fi
-      fi
-    done
-  fi
-  [ "$changed_any" = "true" ] && CHANGED=true
+# ---- state=absent ----
+if [ "$state" = absent ]; then
+  if [ "$registered" = false ]; then MSG="System already unregistered."; emit_result; fi
+  if [ "$check" = false ]; then sm unregister || sm_fail unregister; fi
+  CHANGED=true
+  MSG="System unregistered from RHSM."
   emit_result
 fi
 
-# Decide credentials form: activationkey+org OR username+password.
-if [ -n "$ACTIVATIONKEY" ]; then
-  if [ -z "$ORG_ID" ]; then
-    FAILED=true; MSG="org_id is required when using activationkey."; emit_result
+# ---- state=present ----
+if [ "$registered" = false ] || [ "$force_register" = true ]; then
+  reg=()
+  if [ -n "$activationkey" ]; then
+    [ -n "$org_id" ] || fail "org_id is required when using activationkey."
+    reg=("--activationkey=$activationkey" "--org=$org_id")
+  else
+    { [ -n "$username" ] && [ -n "$password" ]; } || fail "username and password are required unless activationkey is supplied."
+    if [ -n "$SUDO_PREFIX" ]; then
+      fail "password authentication is refused when subscription-manager runs through sudo: --password would be visible in the process list and sudo logs. Use activationkey + org_id, or run the module as root (use_sudo=false)."
+    fi
+    reg=("--username=$username" "--password=$password")
+    [ -n "$org_id" ] && reg+=("--org=$org_id")
   fi
-  reg_args=(--activationkey="$ACTIVATIONKEY" --org="$ORG_ID")
-  [ -n "$SERVER_HOSTNAME" ] && reg_args+=(--serverurl="https://$SERVER_HOSTNAME/subscription")
-  [ "$AUTO_ATTACH" = "true" ] && reg_args+=(--auto-attach)
-else
-  if [ -z "$USERNAME" ] || [ -z "$PASSWORD" ]; then
-    FAILED=true; MSG="username and password are required unless activationkey is supplied."; emit_result
+  [ -n "$server_hostname" ] && reg+=("--serverurl=https://$server_hostname/subscription")
+  [ "$auto_attach" = true ] && reg+=(--auto-attach)
+
+  if [ "$check" = true ]; then
+    CHANGED=true
+    MSG="System would be registered with RHSM (check mode)."
+    emit_result
   fi
-  reg_args=(--username="$USERNAME" --password="$PASSWORD")
-  [ -n "$ORG_ID" ] && reg_args+=(--org="$ORG_ID")
-  [ -n "$SERVER_HOSTNAME" ] && reg_args+=(--serverurl="https://$SERVER_HOSTNAME/subscription")
-  [ "$AUTO_ATTACH" = "true" ] && reg_args+=(--auto-attach)
+  if [ "$registered" = true ]; then
+    sm unregister || sm_fail unregister
+    RESULTS+=("Unregistered (force_register)")
+  fi
+  sm register "${reg[@]}" || sm_fail register
+  CHANGED=true
+  RESULTS+=("Registered")
+  registered=true
 fi
 
-if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-  CHANGED=true; MSG="System would be registered with RHSM (check mode)."; emit_result
-fi
-
-if [ "$FORCE_REGISTER" = "true" ] && [ "$registered" = "true" ]; then
-  $SUDO_PREFIX subscription-manager unregister >/dev/null 2>&1 || true
-fi
-
-run_cmd $SUDO_PREFIX subscription-manager register "${reg_args[@]}"
-if [ "$RUN_RC" -ne 0 ]; then
-  FAILED=true; RC="$RUN_RC"; MSG="subscription-manager register failed: $RUN_STDOUT"; emit_result
-fi
-CHANGED=true; MSG="System registered with RHSM."
-
-# Attach a specific pool if requested.
-if [ -n "$POOL" ]; then
-  IFS=',' read -ra pool_list <<< "$POOL"
-  for p in "${pool_list[@]}"; do
-    p="$(printf '%s' "$p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    [ -z "$p" ] && continue
-    $SUDO_PREFIX subscription-manager attach --pool="$p" >/dev/null 2>&1 || true
+# ---- pools ----
+if [ ${#_pools[@]} -gt 0 ]; then
+  sm list --consumed || sm_fail "list --consumed"
+  consumed="$SM_OUT"
+  for _p in "${_pools[@]}"; do
+    _id="${_p%%:*}"
+    if grep -qE "^[[:space:]]*Pool ID:[[:space:]]*$_id[[:space:]]*$" <<< "$consumed"; then
+      RESULTS+=("Pool already attached: $_id")
+      continue
+    fi
+    att=(attach "--pool=$_id")
+    case "$_p" in *:*) att+=("--quantity=${_p#*:}") ;; esac
+    if [ "$check" = true ]; then CHANGED=true; continue; fi
+    sm "${att[@]}" || sm_fail "attach $_id"
+    CHANGED=true
+    RESULTS+=("Attached pool $_id")
   done
 fi
 
-# Set release if requested.
-if [ -n "$RELEASE" ]; then
-  $SUDO_PREFIX subscription-manager release --set="$RELEASE" >/dev/null 2>&1 || true
+# ---- release ----
+if [ -n "$release" ]; then
+  sm release --show || sm_fail "release --show"
+  cur_rel="$(sed -n 's/^Release:[[:space:]]*//p' <<< "$SM_OUT")"
+  if [ "$cur_rel" != "$release" ]; then
+    if [ "$check" = false ]; then sm release "--set=$release" || sm_fail "release --set"; fi
+    CHANGED=true
+    RESULTS+=("Release set to $release")
+  fi
 fi
 
-# Enable repos if requested.
-if [ -n "$REPOS" ]; then
-  IFS=',' read -ra repo_list <<< "$REPOS"
-  for r in "${repo_list[@]}"; do
-    r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    [ -z "$r" ] && continue
-    $SUDO_PREFIX subscription-manager repos --enable="$r" >/dev/null 2>&1 || true
-  done
-fi
-
+if [ "$CHANGED" = true ]; then MSG="Subscription state updated."; else MSG="System already registered."; fi
 emit_result

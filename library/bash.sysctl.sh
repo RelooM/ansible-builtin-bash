@@ -108,160 +108,168 @@ if [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]; then
 fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
-# library/bash.sysctl.sh
-#
-# Pure-Bash replacement for ansible.builtin.sysctl.
-# Conventions (Phase 2+): pure-bash JSON arg parse (no jq), sudo-aware `run`,
-# invocation.args echo, namespaced JSON output.
-#
-# Params:
-#   name         (str, required)  sysctl key, e.g. net.ipv4.ip_forward
-#   value        (str)            desired value (required when state=present)
-#   state        (present|absent) default present
-#   sysctl_set   (true|false)     apply live via `sysctl -w` (default true)
-#   sysctl_file  (path)           persistence file (default /etc/sysctl.d/99-ansible.conf)
-#   reload       (true|false)     run `sysctl -p <file>` after change (default false)
+# ansible-module: bash.sysctl
+# description: Pure-Bash replacement for ansible.posix.sysctl. Manages one
+#   key in a sysctl file and optionally the live kernel value. Calls sudo -n
+#   internally when running as non-root (no Ansible become needed).
+# options (see docs/bash.sysctl.md):
+#   name (alias key), value (alias val), state, sysctl_file (/etc/sysctl.conf),
+#   sysctl_set (false), reload (true), ignoreerrors (false), use_sudo
+# The file is edited with awk (key compared as a string, never as a regex) into
+# a temp file next to the target (same mode/owner), then renamed over it.
 set -uo pipefail
 
-use_sudo="auto"
-run() {
-  # Check mode: every run call changes the system, so skip it.
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then return 0; fi
-  if [[ "$use_sudo" == "false" ]]; then "$@"
-  elif [[ "$use_sudo" == "true" ]]; then sudo "$@"
-  elif [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo "$@"; fi
-}
+name="" value="" state="present" sysctl_file="/etc/sysctl.conf"
+sysctl_set=false reload=true ignoreerrors=false use_sudo="auto"
+have_value=false S=""
 
-# Canonical positional arg parser (matches all other bash.* modules): name=val ...
-name=""
-value=""
-state="present"
-sysctl_set="true"
-sysctl_file="/etc/sysctl.d/99-ansible.conf"
-reload="false"
-ignoreerrors="false"   # accepted, not implemented
-for arg in "$@"; do
-  case "$arg" in
-    name=*)        name="${arg#name=}" ;;
-    value=*)       value="${arg#value=}" ;;
-    state=*)       state="${arg#state=}" ;;
-    sysctl_set=*)  sysctl_set="${arg#sysctl_set=}" ;;
-    sysctl_file=*) sysctl_file="${arg#sysctl_file=}" ;;
-    reload=*)      reload="${arg#reload=}" ;;
-    ignoreerrors=*) ignoreerrors="${arg#ignoreerrors=}" ;;
-    use_sudo=*)    use_sudo="${arg#use_sudo=}" ;;
-  esac
-done
-
-# ---- Validate input (before any host access) ----
-_jesc() {
-  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
-  printf '%s' "$m"
-}
-_fail() {
+_jstr() {
   local s="$1"
-  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
-  printf '{"failed":true,"msg":"%s"}' "$s"; exit 1
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
+  printf '"%s"' "$s"
 }
+_emit() {  # _emit <changed> <failed> <msg>
+  local v=null; [ "$have_value" = true ] && v="$(_jstr "$value")"
+  printf '{"changed": %s, "failed": %s, "msg": %s, "invocation": {"module_args": {"name": %s, "value": %s, "state": %s, "sysctl_file": %s, "sysctl_set": %s, "reload": %s, "ignoreerrors": %s, "use_sudo": %s}}}\n' \
+    "$1" "$2" "$(_jstr "$3")" "$(_jstr "$name")" "$v" "$(_jstr "$state")" "$(_jstr "$sysctl_file")" \
+    "$sysctl_set" "$reload" "$ignoreerrors" "$(_jstr "$use_sudo")"
+  [ "$2" = true ] && exit 1
+  exit 0
+}
+_fail() { _emit false true "$1"; }
 _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
-_unknown=""
-for _a in "$@"; do
-  case "${_a%%=*}" in
-    name|value|state|sysctl_set|sysctl_file|reload|ignoreerrors|use_sudo) ;;
-    key) ;; # accepted, not implemented (documented alias of name)
-    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+
+# ---- Parse + validate (before any host access) ----
+_unknown="" _badbool=""
+for arg in "$@"; do
+  case "$arg" in *=*) k="${arg%%=*}"; v="${arg#*=}" ;; *) continue ;; esac
+  case "$k" in
+    name|key) name="$v" ;;
+    value|val) value="$v"; have_value=true ;;
+    state) state="$v" ;;
+    sysctl_file) sysctl_file="$v" ;;
+    sysctl_set|reload|ignoreerrors)
+      b="$(_norm_bool "$v")"
+      if [ "$b" = INVALID ]; then [ -n "$_badbool" ] || _badbool="$k must be a boolean (true/false/yes/no); got '$v'"
+      else printf -v "$k" '%s' "$b"; fi ;;
+    use_sudo) use_sudo="$v" ;;
+    *) _unknown+="${_unknown:+, }$k" ;;
   esac
 done
-[[ -n "$_unknown" ]] && _fail "Unsupported parameter(s): $_unknown"
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+[ -z "$_badbool" ] || _fail "$_badbool"
 
-[[ -z "$name" ]] && _fail "name is required"
+# Whitespace is stripped like the brother; slash-style names (net/ipv4/ip_forward)
+# are normalised to dots. Mixed names (net/ipv4/conf/eth0.100/...) are kept as given.
+name="${name#"${name%%[![:space:]]*}"}"; name="${name%"${name##*[![:space:]]}"}"
+[ -n "$name" ] || _fail "name is required"
+[[ "$name" == *.* ]] || name="${name//\//.}"
 _re_key='^[A-Za-z0-9_]+([./-][A-Za-z0-9_-]+)*$'
 [[ "$name" =~ $_re_key ]] || _fail "name must be a sysctl key like net.ipv4.ip_forward; got '$name'"
-case "$state" in
-  present|absent) ;;
-  *) _fail "state must be one of: present, absent; got '$state'" ;;
-esac
-if [[ "$state" == "present" && -z "$value" ]]; then
-  _fail "value is required when state=present"
-fi
-[[ "$value" == *$'\n'* ]] && _fail "value must be a single line without newlines; got a multi-line value"
-for _p in sysctl_set reload ignoreerrors; do
-  if [[ -n "${!_p}" ]]; then
-    _b="$(_norm_bool "${!_p}")"
-    [[ "$_b" == INVALID ]] && _fail "$_p must be a boolean (true/false/yes/no); got '${!_p}'"
-    printf -v "$_p" '%s' "$_b"
-  fi
-done
-if [[ -n "$sysctl_file" && "$sysctl_file" != /* ]]; then
-  _fail "sysctl_file must be an absolute path; got '$sysctl_file'"
-fi
-[[ "$sysctl_file" == *$'\n'* ]] && _fail "sysctl_file must be a single-line path; got a multi-line value"
+case "$state" in present|absent) ;; *) _fail "state must be one of: present, absent; got '$state'" ;; esac
+[[ "$value" != *$'\n'* ]] || _fail "value must be a single line without newlines; got a multi-line value"
+# Brother value parsing: booleans become 1/0, other values are stripped and
+# compared token by token (so "32768 60999" equals "32768<TAB>60999").
+case "${value,,}" in y|yes|on|true|t) value=1 ;; n|no|off|false|f) value=0 ;; esac
+value="$(printf '%s' "$value" | awk '{$1=$1; printf "%s", $0}')"
+if [ "$state" = present ] && [ -z "$value" ]; then _fail "value is required when state=present"; fi
+[[ "$sysctl_file" == /* ]] || _fail "sysctl_file must be an absolute path; got '$sysctl_file'"
+[[ "$sysctl_file" != *$'\n'* ]] || _fail "sysctl_file must be a single-line path; got a multi-line value"
 case "${use_sudo,,}" in
-  auto) use_sudo=auto ;;
-  true|yes) use_sudo=true ;;
-  false|no) use_sudo=false ;;
+  auto) use_sudo=auto ;; true|yes) use_sudo=true ;; false|no) use_sudo=false ;;
   *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
+case "$use_sudo" in
+  true) S="sudo -n" ;;
+  auto) [ "$(id -u)" -eq 0 ] || S="sudo -n" ;;
 esac
 
 # sbin tools are not on non-root PATH on Debian/RHEL; append fallbacks (lowest priority).
 PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+_norm() { printf '%s' "$1" | awk '{$1=$1; printf "%s", $0}'; }
 
-changed=false
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/bash.sysctl.XXXXXX")" || _fail "cannot create a temp directory"
+trap 'rm -rf "$WORK"' EXIT
 
-# current live value (best-effort)
-current=""
-if command -v sysctl >/dev/null 2>&1; then
-  current="$(sysctl -n "$name" 2>/dev/null || true)"
+# ---- Read file (as user when readable) ----
+exists=false
+if [ -e "$sysctl_file" ]; then
+  exists=true
+  if [ -r "$sysctl_file" ]; then cat -- "$sysctl_file" > "$WORK/src" || _fail "cannot read $sysctl_file"
+  else $S cat -- "$sysctl_file" > "$WORK/src" 2>"$WORK/err" || _fail "cannot read $sysctl_file: $(cat "$WORK/err")"; fi
+else
+  : > "$WORK/src"
 fi
 
-if [[ "$state" == "absent" ]]; then
-  if [[ -f "$sysctl_file" ]] && grep -qE "^[[:space:]]*#?[[:space:]]*$name[[:space:]]*=" "$sysctl_file"; then
-    run mkdir -p "$(dirname "$sysctl_file")"
-    run sed -i -E "/^[[:space:]]*#?[[:space:]]*$name[[:space:]]*=/d" "$sysctl_file"
-    changed=true
-  fi
-else
-  run mkdir -p "$(dirname "$sysctl_file")"
-  if [[ ! -f "$sysctl_file" ]]; then
-    printf '# Managed by bash.sysctl\n' | run tee "$sysctl_file" >/dev/null
-    changed=true
-  fi
-  if ! grep -qxE "[[:space:]]*$name[[:space:]]*=[[:space:]]*$value[[:space:]]*\$" "$sysctl_file"; then
-    run sed -i -E "/^[[:space:]]*#?[[:space:]]*$name[[:space:]]*=/d" "$sysctl_file"
-    printf '%s = %s\n' "$name" "$value" | run tee -a "$sysctl_file" >/dev/null
-    changed=true
-  fi
-  if [[ "$sysctl_set" == "true" && "$current" != "$value" ]] && [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-    changed=true
-  elif [[ "$sysctl_set" == "true" && "$current" != "$value" ]]; then
-    if command -v sysctl >/dev/null 2>&1; then
-      set +e
-      run sysctl -w "$name=$value" >/dev/null 2>&1
-      sysctl_rc=$?
-      set -e
-      # Verify the live value actually took effect; only count as changed if it did.
-      live_now="$(sysctl -n "$name" 2>/dev/null || true)"
-      if [[ "$sysctl_rc" -eq 0 && "$live_now" == "$value" ]]; then
-        changed=true
-      else
-        printf '{"failed":true,"msg":"Failed to apply sysctl %s=%s live (rc=%s, current=%s)"}' \
-          "$name" "$value" "$sysctl_rc" "$live_now"
-        exit 1
-      fi
-    else
-      # No sysctl binary on the host — can't apply live; surface instead of
-      # silently claiming a change that never happened.
-      printf '{"failed":true,"msg":"sysctl binary not found; cannot apply %s=%s live (set sysctl_set=false to persist to file only)"}' \
-        "$name" "$value"
-      exit 1
+# ---- New file content: replace the first `name = ...` line in place, drop
+# later duplicates of the key, append if missing; other lines kept verbatim.
+# awk prints "<file value or empty> <found 0/1>" on its last stdout line.
+export SC_NAME="$name" SC_VALUE="$value" SC_ABSENT="$([ "$state" = absent ] && echo 1 || echo 0)" SC_OUT="$WORK/new"
+awk '
+function trim(s) { gsub(/^[ \t]+|[ \t\r]+$/, "", s); return s }
+BEGIN { n = ENVIRON["SC_NAME"]; out = ENVIRON["SC_OUT"]; found = 0; fv = ""; printf "" > out }
+{
+  t = trim($0)
+  if (t != "" && t !~ /^[#;]/ && index(t, "=") > 0) {
+    k = trim(substr(t, 1, index(t, "=") - 1))
+    if (index(k, ".") == 0) gsub(/\//, ".", k)
+    if (k == n) {
+      if (!found) { found = 1; fv = trim(substr(t, index(t, "=") + 1))
+                    if (!ENVIRON["SC_ABSENT"]) print n "=" ENVIRON["SC_VALUE"] > out }
+      next
+    }
+  }
+  print > out
+}
+END {
+  if (!found && !ENVIRON["SC_ABSENT"]) print n "=" ENVIRON["SC_VALUE"] > out
+  gsub(/[ \t]+/, " ", fv); print found, fv
+}' "$WORK/src" > "$WORK/res" || _fail "awk failed to process $sysctl_file"
+read -r found file_value < "$WORK/res"
+
+changed=false write_file=false set_proc=false
+if [ "$state" = present ]; then
+  if [ "$found" != 1 ] || [ "$file_value" != "$value" ]; then write_file=true; changed=true; fi
+  if [ "$sysctl_set" = true ] || [ "$reload" = true ]; then
+    if live="$(sysctl -n "$name" 2>/dev/null)"; then live="$(_norm "$live")"; else live="__unset__"; fi
+    if [ "$live" != "$value" ]; then
+      changed=true
+      [ "$sysctl_set" = true ] && [ "$live" != "__unset__" ] && set_proc=true
     fi
   fi
+else
+  [ "$found" = 1 ] && { write_file=true; changed=true; }
 fi
 
-if [[ "$reload" == "true" ]]; then
-  run sysctl -p "$sysctl_file" >/dev/null 2>&1 || true
+[ "${ANSIBLE_CHECK_MODE:-false}" = true ] && _emit "$changed" false ""
+
+if [ "$set_proc" = true ]; then
+  $S sysctl -w "$name=$value" > "$WORK/out" 2>&1 || _fail "setting $name failed: $(cat "$WORK/out")"
 fi
 
-printf '{"changed":%s,"name":"%s","value":"%s","state":"%s","sysctl_set":"%s","invocation":{"args":{"name":"%s","value":"%s","state":"%s","sysctl_set":"%s","sysctl_file":"%s","reload":"%s"}}}' \
-  "$changed" "$name" "$(_jesc "$value")" "$state" "$sysctl_set" \
-  "$name" "$(_jesc "$value")" "$state" "$sysctl_set" "$(_jesc "$sysctl_file")" "$reload"
+if [ "$write_file" = true ]; then
+  real="$(readlink -f -- "$sysctl_file" 2>/dev/null || printf '%s' "$sysctl_file")"
+  dir="$(dirname -- "$real")" base="$(basename -- "$real")"
+  t="$($S mktemp "$dir/.$base.XXXXXX" 2>"$WORK/err")" || _fail "cannot create temp file in $dir: $(cat "$WORK/err")"
+  _wfail() { $S rm -f -- "$t" 2>/dev/null; _fail "Failed to write $sysctl_file: $1"; }
+  if [ "$exists" = true ]; then
+    $S cp -p -- "$real" "$t" 2>"$WORK/err" || _wfail "$(cat "$WORK/err")"
+  else
+    $S chmod 0644 -- "$t" 2>"$WORK/err" || _wfail "$(cat "$WORK/err")"
+  fi
+  $S tee -- "$t" < "$WORK/new" > /dev/null 2>"$WORK/err" || _wfail "$(cat "$WORK/err")"
+  $S mv -f -- "$t" "$real" 2>"$WORK/err" || _wfail "$(cat "$WORK/err")"
+fi
+
+if [ "$changed" = true ] && [ "$reload" = true ]; then
+  if [ "$ignoreerrors" = true ]; then
+    $S sysctl -e -p "$sysctl_file" > "$WORK/out" 2>"$WORK/err"; rc=$?
+  else
+    $S sysctl -p "$sysctl_file" > "$WORK/out" 2>"$WORK/err"; rc=$?
+  fi
+  if [ "$rc" -ne 0 ] || grep -qE '^sysctl: setting key "[^"]*": (Invalid argument|Read-only file system)$' "$WORK/err"; then
+    _fail "Failed to reload sysctl: $(cat "$WORK/out" "$WORK/err")"
+  fi
+fi
+
+_emit "$changed" false ""

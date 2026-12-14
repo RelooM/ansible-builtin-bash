@@ -1,7 +1,8 @@
 ---
-# Test playbook for bash.lineinfile — ensures a line is present (changed then
-# idempotent) in a temp file, then ensures it absent, removing the temp file
-# in a block/always. Also exercises a regex-based removal.
+# Test playbook for bash.lineinfile — line present (changed, then idempotent)
+# and absent in a temp file, fixed-string matching of a line with ( ) | / $,
+# regexp replace (last match, in place) and regexp removal; the temp file is
+# removed in block/always.
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_lineinfile.yml --module-path library
@@ -94,7 +95,7 @@
         that:
           - neg_noline is failed
           - neg_noline is not changed
-          - "'line is required when state=present' in neg_noline.msg"
+          - "'line is required with state=present' in neg_noline.msg"
         fail_msg: "expected validation failure, got: {{ neg_noline }}"
         quiet: true
     - name: NEG bash.lineinfile — rejects state=absent without line or regex
@@ -108,7 +109,7 @@
         that:
           - neg_absent is failed
           - neg_absent is not changed
-          - "'one of line, regex is required when state=absent' in neg_absent.msg"
+          - "'one of line, search_string, or regexp is required with state=absent' in neg_absent.msg"
         fail_msg: "expected validation failure, got: {{ neg_absent }}"
         quiet: true
     - name: NEG bash.lineinfile — rejects newline in line
@@ -156,46 +157,178 @@
         fail_msg: "expected validation failure, got: {{ neg_unk }}"
         quiet: true
 
-    - name: Prepare temp file
-      ansible.builtin.copy:
-        content: ""
-        dest: "{{ test_file }}"
-        mode: "0644"
-        owner: root
-      become: true
-
-    - name: bash.lineinfile — ensure line present (run1, expect changed)
+    - name: NEG bash.lineinfile — rejects a brother option that is not supported yet
       bash.lineinfile:
-        path: "{{ test_file }}"
-        line: "{{ test_line }}"
-        state: present
-      register: li_r1
-
-    - name: bash.lineinfile — ensure line present (idempotent)
-      bash.lineinfile:
-        path: "{{ test_file }}"
-        line: "{{ test_line }}"
-        state: present
-      register: li_r2
-
-    - name: bash.lineinfile — ensure line absent (expect changed)
-      bash.lineinfile:
-        path: "{{ test_file }}"
-        line: "{{ test_line }}"
-        state: absent
-      register: li_rm
-
-    - name: ASSERT — present changed first, idempotent after, absent changed
+        path: /tmp/bashmods_neg_nonexistent.txt
+        line: x
+        insertafter: EOF
+      register: neg_ns
+      ignore_errors: true
+    - name: NEG ASSERT — not-supported option rejected
       ansible.builtin.assert:
         that:
-          - li_r1 is changed and li_r1 is success
-          - li_r2 is not changed and li_r2 is success
-          - li_rm is changed and li_rm is success
-        fail_msg: "bash.lineinfile test failed"
+          - neg_ns is failed
+          - neg_ns is not changed
+          - neg_ns.msg == 'insertafter is not supported yet (see docs/COVERAGE.md)'
+        fail_msg: "expected validation failure, got: {{ neg_ns }}"
+        quiet: true
 
-    - name: CLEANUP — remove temp file (always)
-      ansible.builtin.file:
-        path: "{{ test_file }}"
-        state: absent
-      become: true
-      failed_when: false
+    - block:
+        - name: Prepare temp file
+          ansible.builtin.copy:
+            content: ""
+            dest: "{{ test_file }}"
+            mode: "0640"
+            owner: root
+          become: true
+
+        - name: bash.lineinfile — ensure line present (run1, expect changed)
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            line: "{{ test_line }}"
+            state: present
+          register: li_r1
+
+        - name: bash.lineinfile — ensure line present (idempotent)
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            line: "{{ test_line }}"
+            state: present
+          register: li_r2
+
+        - name: bash.lineinfile — ensure line absent (expect changed)
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            line: "{{ test_line }}"
+            state: absent
+          register: li_rm
+
+        - name: ASSERT — present changed first, idempotent after, absent changed
+          ansible.builtin.assert:
+            that:
+              - li_r1 is changed and li_r1 is success
+              - li_r2 is not changed and li_r2 is success
+              - li_rm is changed and li_rm is success
+            fail_msg: "bash.lineinfile test failed"
+
+        # Regression: `line` used to be treated as a regex (duplicates / wrong deletes).
+        - name: bash.lineinfile — line with ( ) | / $ (run1)
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            line: 'cmd ( a | b ) /p $HOME'
+          register: li_sp1
+        - name: bash.lineinfile — line with ( ) | / $ (run2)
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            line: 'cmd ( a | b ) /p $HOME'
+          register: li_sp2
+
+        # Regression: regexp was ignored for the existence check and passed into sed.
+        - name: Seed lines for regexp tests
+          ansible.builtin.copy:
+            content: "a\nb\nfoo=1\nx/y=1\nfoo=2\ncmd ( a | b ) /p $HOME\n"
+            dest: "{{ test_file }}"
+            mode: "0640"
+            owner: root
+          become: true
+        - name: bash.lineinfile — literal line 'a|b' absent must not touch 'a' or 'b'
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            line: 'a|b'
+            state: absent
+          register: li_lit
+        - name: bash.lineinfile — regexp replaces the LAST match in place
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            regexp: '^foo='
+            line: 'foo=9'
+          register: li_rep
+        - name: bash.lineinfile — regexp replace again (idempotent)
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            regexp: '^foo='
+            line: 'foo=9'
+          register: li_rep2
+        - name: bash.lineinfile — remove by regex alias containing '/'
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            regex: '^x/y='
+            state: absent
+          register: li_rmre
+        - name: Read result
+          ansible.builtin.slurp:
+            src: "{{ test_file }}"
+          become: true
+          register: li_body
+        - name: Stat result
+          ansible.builtin.stat:
+            path: "{{ test_file }}"
+          become: true
+          register: li_stat
+
+        - name: ASSERT — fixed-string lines, regexp replace/remove, mode kept
+          ansible.builtin.assert:
+            that:
+              - li_sp1 is changed
+              - li_sp2 is not changed
+              - li_lit is not changed
+              - li_rep is changed and li_rep.msg == 'line replaced'
+              - li_rep2 is not changed
+              - li_rmre is changed and li_rmre.found == 1
+              - (li_body.content | b64decode) == "a\nb\nfoo=1\nfoo=9\ncmd ( a | b ) /p $HOME\n"
+              - li_stat.stat.mode == '0640'
+            fail_msg: "bash.lineinfile regex/fixed-string test failed: {{ li_body.content | b64decode }}"
+
+        # Regression: awk compared numeric-looking lines as numbers (010 == 10, 1e1 == 10).
+        - name: Seed numeric-looking lines
+          ansible.builtin.copy:
+            content: "a\n010\n1e1\nb\n"
+            dest: "{{ test_file }}"
+            mode: "0640"
+            owner: root
+          become: true
+        - name: bash.lineinfile — line '10' absent must keep '010' and '1e1'
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            line: '10'
+            state: absent
+          register: li_num_abs
+        - name: bash.lineinfile — line '10' present must be appended (010 is a different string)
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            line: '10'
+          register: li_num_add
+        - name: Seed ' 5' for regexp replace
+          ansible.builtin.copy:
+            content: " 5\nx\n"
+            dest: "{{ test_file }}"
+            mode: "0640"
+            owner: root
+          become: true
+        - name: bash.lineinfile — regexp replaces ' 5' with '5.0'
+          bash.lineinfile:
+            path: "{{ test_file }}"
+            regexp: '^ 5$'
+            line: '5.0'
+          register: li_num_rep
+        - name: Read numeric result
+          ansible.builtin.slurp:
+            src: "{{ test_file }}"
+          become: true
+          register: li_num_body
+        - name: ASSERT — lines are compared as strings, not numbers
+          ansible.builtin.assert:
+            that:
+              - li_num_abs is not changed
+              - li_num_add is changed
+              - li_num_rep is changed
+              - (li_num_body.content | b64decode) == "5.0\nx\n"
+            fail_msg: "bash.lineinfile numeric string-compare test failed: {{ li_num_body.content | b64decode }}"
+
+      always:
+        - name: CLEANUP — remove temp file (always)
+          ansible.builtin.file:
+            path: "{{ test_file }}"
+            state: absent
+          become: true
+          failed_when: false

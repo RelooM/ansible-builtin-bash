@@ -1,7 +1,13 @@
 ---
-# Test playbook for bash.selinux — captures the current enforcing state,
-# exercises permissive (changed) + idempotent re-apply, then restores the
-# original state in an always block.
+# Test playbook for bash.selinux — captures the runtime enforcing state and the
+# SELINUX= value of /etc/selinux/config, exercises permissive (changed) +
+# idempotent re-apply, then restores the original config value (and so the
+# runtime state) in an always block. The module sets config and runtime together, so
+# when the config value and the runtime state differed at the start (e.g. config
+# enforcing, runtime permissive) the cleanup also runs `setenforce` (with become) to put
+# the runtime mode back. The permissive tests are skipped when the runtime state or the
+# config value is "disabled" (disabled in the config = pending reboot). Config and
+# runtime values are compared lowercased.
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_selinux.yml --module-path library --limit redhat
@@ -26,10 +32,43 @@
         selinux_state: "{{ (se_cur.stdout | default('Disabled')) | lower }}"
       when: se_cmd.rc == 0
 
+    - name: Capture current SELINUXTYPE (policy)
+      ansible.builtin.shell: "sed -n 's/^SELINUXTYPE=//p' /etc/selinux/config | head -n1"
+      register: se_pol
+      changed_when: false
+      failed_when: false
+      when: se_cmd.rc == 0
+
+    - name: Capture current SELINUX= value of the config file
+      ansible.builtin.shell: "sed -n 's/^SELINUX=//p' /etc/selinux/config | head -n1"
+      register: se_cfg
+      changed_when: false
+      failed_when: false
+      when: se_cmd.rc == 0
+
+    - name: SET FACT selinux_cfg_state (config value, lowercased; falls back to runtime state)
+      ansible.builtin.set_fact:
+        selinux_cfg_state: "{{ (se_cfg.stdout | default('') | trim | lower) if (se_cfg.stdout | default('') | trim | lower) in ['enforcing', 'permissive', 'disabled'] else selinux_state }}"
+      when: se_cmd.rc == 0
+
+    - name: SET FACT selinux_policy
+      ansible.builtin.set_fact:
+        selinux_policy: "{{ se_pol.stdout | default('') | trim | default('targeted', true) }}"
+      when: se_cmd.rc == 0
+
     - name: SKIP NOTICE
       ansible.builtin.debug:
         msg: "SELinux not active on this host — skipping bash.selinux tests"
       when: se_cmd.rc != 0
+
+    - name: SET FACT se_run_mode_tests
+      ansible.builtin.set_fact:
+        se_run_mode_tests: "{{ se_cmd.rc == 0 and selinux_state != 'disabled' and selinux_cfg_state != 'disabled' }}"
+
+    - name: SKIP NOTICE — disabled (pending reboot) or runtime-disabled SELinux
+      ansible.builtin.debug:
+        msg: "SELinux runtime state is '{{ selinux_state }}' and the config value is '{{ selinux_cfg_state }}' — skipping the permissive tests (a disabled config means a reboot is pending)"
+      when: se_cmd.rc == 0 and not (se_run_mode_tests | bool)
 
     # ---- Negative tests: bad input must be rejected before any change ----
     - name: NEG bash.selinux — rejects bad state
@@ -63,7 +102,7 @@
     - name: NEG bash.selinux — rejects bad policy
       bash.selinux:
         state: permissive
-        policy: bogus
+        policy: "bad policy"
       register: neg_2
       ignore_errors: true
     - name: NEG ASSERT — bad policy rejected
@@ -71,13 +110,14 @@
         that:
           - neg_2 is failed
           - neg_2 is not changed
-          - "'policy must be one of:' in neg_2.msg"
+          - "'policy must be a policy name' in neg_2.msg"
         fail_msg: "expected validation failure, got: {{ neg_2 }}"
         quiet: true
 
     - name: NEG bash.selinux — rejects relative configfile
       bash.selinux:
         state: permissive
+        policy: targeted
         configfile: relative/config
       register: neg_3
       ignore_errors: true
@@ -90,9 +130,37 @@
         fail_msg: "expected validation failure, got: {{ neg_3 }}"
         quiet: true
 
+    - name: NEG bash.selinux — policy is required unless state=disabled
+      bash.selinux:
+        state: permissive
+      register: neg_pol
+      ignore_errors: true
+    - name: NEG ASSERT — missing policy rejected
+      ansible.builtin.assert:
+        that:
+          - neg_pol is failed
+          - neg_pol is not changed
+          - "neg_pol.msg == 'policy is required if state is not disabled'"
+        quiet: true
+    - name: NEG bash.selinux — brother option not supported yet
+      bash.selinux:
+        state: permissive
+        policy: targeted
+        update_kernel_param: true
+      register: neg_ukp
+      ignore_errors: true
+    - name: NEG ASSERT — update_kernel_param rejected as not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_ukp is failed
+          - neg_ukp is not changed
+          - "neg_ukp.msg == 'update_kernel_param is not supported yet (see docs/COVERAGE.md)'"
+        quiet: true
+
     - name: NEG bash.selinux — rejects bad use_sudo
       bash.selinux:
         state: permissive
+        policy: targeted
         use_sudo: maybe
       register: neg_4
       ignore_errors: true
@@ -108,6 +176,7 @@
     - name: NEG bash.selinux — rejects unknown parameter
       bash.selinux:
         state: permissive
+        policy: targeted
         bogus_param: 1
       register: neg_5
       ignore_errors: true
@@ -120,28 +189,40 @@
         fail_msg: "expected validation failure, got: {{ neg_5 }}"
         quiet: true
 
-    - name: bash.selinux — set permissive (run1, expect changed)
-      bash.selinux:
-        state: permissive
-      register: se_r1
-      when: se_cmd.rc == 0 and selinux_state != 'disabled'
+    - block:
+        - name: bash.selinux — set permissive (run1, expect changed)
+          bash.selinux:
+            state: permissive
+            policy: "{{ selinux_policy }}"
+          register: se_r1
+          when: se_run_mode_tests | bool
 
-    - name: bash.selinux — set permissive (idempotent)
-      bash.selinux:
-        state: permissive
-      register: se_r2
-      when: se_cmd.rc == 0 and selinux_state != 'disabled'
+        - name: bash.selinux — set permissive (idempotent)
+          bash.selinux:
+            state: permissive
+            policy: "{{ selinux_policy }}"
+          register: se_r2
+          when: se_run_mode_tests | bool
 
-    - name: ASSERT — changed first run, idempotent after, no failures
-      ansible.builtin.assert:
-        that:
-          - se_r1 is changed and se_r1 is success
-          - se_r2 is not changed and se_r2 is success
-        fail_msg: "bash.selinux test failed"
-      when: se_cmd.rc == 0 and selinux_state != 'disabled'
+        - name: ASSERT — changed first run, idempotent after, no failures
+          ansible.builtin.assert:
+            that:
+              # a host that already is permissive (config and runtime) has nothing to change
+              - se_r1 is success and (se_r1 is changed) == (selinux_state != 'permissive' or selinux_cfg_state != 'permissive')
+              - se_r2 is not changed and se_r2 is success
+            fail_msg: "bash.selinux test failed"
+          when: se_run_mode_tests | bool
 
-    - name: CLEANUP — restore original state (always)
-      bash.selinux:
-        state: "{{ selinux_state }}"
-      when: se_cmd.rc == 0 and selinux_state is defined and selinux_state != 'disabled'
-      failed_when: false
+      always:
+        - name: CLEANUP — restore the original config value and runtime state (always)
+          bash.selinux:
+            state: "{{ selinux_cfg_state }}"
+            policy: "{{ selinux_policy }}"
+          when: se_run_mode_tests | bool
+          failed_when: false
+
+        - name: CLEANUP — put the runtime mode back when it differed from the config value
+          ansible.builtin.command: "setenforce {{ '1' if selinux_state == 'enforcing' else '0' }}"
+          become: true
+          when: se_run_mode_tests | bool and selinux_state != selinux_cfg_state
+          failed_when: false

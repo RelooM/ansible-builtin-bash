@@ -109,310 +109,138 @@ fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.rpm_key
-# description: Manage RPM GPG keys (import / remove) — pure Bash replacement for
-#   ansible.builtin.rpm_key. Works on any RPM-based distro (RHEL, Fedora, CentOS,
-#   Rocky, Alma, Amazon Linux). Calls sudo -n internally when running as non-root,
-#   respecting fine-grained sudoers policies. No reliance on Ansible's become.
-# options:
-#   key:
-#     description: URL or local path of the GPG key to import (http/https/file).
-#     required: true (when state=present)
-#     type: str
-#   state:
-#     description: Whether the key should be present or absent.
-#     required: false
-#     type: str
-#     default: "present"
-#     choices: ["present", "absent"]
-#   key_id:
-#     description: Key ID / fingerprint used to locate the key for removal when
-#       'key' is not supplied, or to verify the imported key matches expectations.
-#     required: false
-#     type: str
-#   validate_certs:
-#     description: Validate TLS certificates when fetching an https key URL.
-#     required: false
-#     type: bool
-#     default: true
-#   use_sudo:
-#     description: Sudo policy — auto (sudo -n when non-root), true (force), false (never).
-#     required: false
-#     type: str
-#     default: "auto"
-#
-# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.args.
+# description: Pure-Bash replacement for ansible.builtin.rpm_key. Imports or
+#   removes an RPM GPG key. `key` is a URL, a key file or (for state=absent) a
+#   key ID / fingerprint. The key ID is read from the key itself with
+#   `gpg --show-keys` (no keyring is modified) and compared with the installed
+#   gpg-pubkey packages, so both states are idempotent. Downloads run as the
+#   connecting user; only `rpm --import` / `rpm --erase` (or `rpmkeys --delete`
+#   on RPM 6) run through sudo -n.
+# options: key, state, fingerprint, validate_certs, use_sudo (see docs/bash.rpm_key.md)
 set -uo pipefail
 
-MODULE_NAME="bash.rpm_key"
-CHANGED=false
-FAILED=false
-MSG=""
-RC=0
-KEY_URL=""
-STATE="present"
-KEY_ID=""
-TARGET_ID=""
-VALIDATE_CERTS=true
-USE_SUDO="auto"
+KEY="" STATE="present" FPRS="" VALIDATE_CERTS=true USE_SUDO="auto" S="" RC=""
 
-# ---- Helpers (shared boilerplate, no jq dependency) ----
-jq_safe() {
+_jstr() {
   local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
-# Emit true/false as JSON literals; anything else (e.g. an invalid bool) as a quoted string.
-jq_bool() { case "$1" in true|false) printf '%s' "$1" ;; *) jq_safe "$1" ;; esac; }
-command_exists() { command -v "$1" >/dev/null 2>&1; }
-
-# Detect sudo prefix from use_sudo + EUID. Uses passwordless sudo (-n) to avoid
-# blocking on a password prompt; falls back to plain sudo only when forced.
-detect_sudo() {
-  SUDO_PREFIX=""
-  case "$USE_SUDO" in
-    false) SUDO_PREFIX="" ;;
-    true)  SUDO_PREFIX="sudo" ;;
-    auto|*)
-      if [ "$(id -u)" -ne 0 ]; then
-        if command_exists sudo; then
-          if sudo -n true >/dev/null 2>&1; then SUDO_PREFIX="sudo -n"; else SUDO_PREFIX="sudo"; fi
-        else
-          FAILED=true; MSG="Running as non-root but sudo is unavailable. Install sudo or set use_sudo=false."; emit_result
-        fi
-      fi ;;
-  esac
-}
-
-# Run a command, capturing stdout/stderr and exit code into globals.
-run_cmd() {
-  # Check mode: every run_cmd call changes the system, so skip it.
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then RUN_STDOUT=""; RUN_RC=0; return 0; fi
-  RUN_STDOUT="$("$@" 2>&1)"; RUN_RC=$?
-}
-
-emit_result() {
-  local out
-  out="{"
-  out+="\"changed\": $CHANGED,"
-  out+="\"failed\": $FAILED,"
-  out+="\"msg\": $(jq_safe "$MSG")"
-  out+=",\"rc\": $RC"
-  out+=",\"invocation\": {\"args\": {"
-  out+="\"key\": $(jq_safe "$KEY_URL")"
-  out+=",\"state\": $(jq_safe "$STATE")"
-  out+=",\"key_id\": $(jq_safe "$KEY_ID")"
-  out+=",\"validate_certs\": $(jq_bool "$VALIDATE_CERTS")"
-  out+=",\"use_sudo\": $(jq_safe "$USE_SUDO")"
-  out+="}}"
-  out+="}"
+_mask_url() { local u="$1"; [[ "$u" =~ ^([a-z]+://[^/@:]*):[^/@]*@(.*)$ ]] && u="${BASH_REMATCH[1]}:********@${BASH_REMATCH[2]}"; printf '%s' "$u"; }
+_emit() {  # _emit <changed> <failed> <msg>
+  local out="{\"changed\": $1, \"failed\": $2, \"msg\": $(_jstr "$3")"
+  [ -z "$RC" ] || out+=", \"rc\": $RC"
+  out+=", \"invocation\": {\"module_args\": {\"key\": $(_jstr "$(_mask_url "$KEY")"), \"state\": $(_jstr "$STATE")"
+  out+=", \"fingerprint\": $([ -n "$FPRS" ] && _jstr "$FPRS" || printf null)"
+  out+=", \"validate_certs\": $VALIDATE_CERTS, \"use_sudo\": $(_jstr "$USE_SUDO")}}}"
   printf '%s\n' "$out"
-  [ "$FAILED" = true ] && exit 1
+  [ "$2" = true ] && exit 1
   exit 0
 }
-
+_fail() { _emit false true "$1"; }
 _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
-# ---- Parse arguments (positional key=value) ----
+# ---- Parse + validate (before any host access) ----
+_unknown="" _err=""
 for arg in "$@"; do
-  case "$arg" in
-    *=*) key="${arg%%=*}"; val="${arg#*=}" ;;
-    *) continue ;;
-  esac
-  case "$key" in
-    key)  KEY_URL="$val" ;;
-    state) STATE="$val" ;;
-    key_id) KEY_ID="$val" ;;
-    validate_certs) VALIDATE_CERTS="$val" ;;
-    use_sudo) USE_SUDO="$val" ;;
-  esac
-done
-
-# ---- Validate input (before any host access) ----
-_unknown=""
-for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
-  case "${_a%%=*}" in
-    key|state|key_id|validate_certs|use_sudo) ;;
-    *) case ", $_unknown, " in *", ${_a%%=*}, "*) ;; *) _unknown+="${_unknown:+, }${_a%%=*}" ;; esac ;;
+  case "$arg" in *=*) k="${arg%%=*}"; v="${arg#*=}" ;; *) continue ;; esac
+  case "$k" in
+    key) KEY="$v" ;;
+    state) STATE="$v" ;;
+    fingerprint) FPRS="$v" ;;
+    validate_certs) VALIDATE_CERTS="$(_norm_bool "$v")"
+      [ "$VALIDATE_CERTS" != INVALID ] || { VALIDATE_CERTS=true; _err="validate_certs must be a boolean (true/false/yes/no); got '$v'"; } ;;
+    use_sudo) USE_SUDO="$v" ;;
+    *) _unknown+="${_unknown:+, }$k" ;;
   esac
 done
-[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
-
-case "$STATE" in
-  present|absent) ;;
-  *) FAILED=true; MSG="state must be one of: present, absent; got '$STATE'"; emit_result ;;
-esac
-
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+[ -z "$_err" ] || _fail "$_err"
+case "$STATE" in present|absent) ;; *) _fail "state must be one of: present, absent; got '$STATE'" ;; esac
 case "${USE_SUDO,,}" in
-  auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
-  yes) USE_SUDO=true ;;
-  no) USE_SUDO=false ;;
-  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'"; emit_result ;;
+  auto|true|false) USE_SUDO="${USE_SUDO,,}" ;; yes) USE_SUDO=true ;; no) USE_SUDO=false ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'" ;;
 esac
+[ -n "$KEY" ] || _fail "key is required"
+case "$KEY$FPRS" in *$'\n'*) _fail "key and fingerprint must be single-line values" ;; esac
+# fingerprint: list (comma separated from the args bridge); spaces ignored, upper-cased
+WANT_FPRS=""
+if [ -n "$FPRS" ]; then
+  IFS=, read -r -a _fl <<<"$FPRS"
+  for f in "${_fl[@]}"; do
+    f="${f//[[:space:]]/}"; f="${f^^}"
+    [[ "$f" =~ ^[0-9A-F]{40}$|^[0-9A-F]{64}$ ]] || _fail "fingerprint must be a 40 or 64 hex-digit key fingerprint; got '$f'"
+    WANT_FPRS+=" $f"
+  done
+fi
 
-_v="$VALIDATE_CERTS"; [ -n "$_v" ] || _v=true
-_n=$(_norm_bool "$_v")
-[ "$_n" != INVALID ] || { FAILED=true; MSG="validate_certs must be a boolean (true/false/yes/no); got '$_v'"; emit_result; }
-VALIDATE_CERTS="$_n"
+case "$USE_SUDO" in
+  true) S="sudo -n" ;;
+  auto) [ "$(id -u)" -eq 0 ] || S="sudo -n" ;;
+esac
+command -v rpm >/dev/null 2>&1 || _fail "The 'rpm' command is required but not found on this system."
 
-case "$KEY_URL" in *$'\n'*) FAILED=true; MSG="key must be a single line without newlines"; emit_result ;; esac
-case "$KEY_ID" in *$'\n'*) FAILED=true; MSG="key_id must be a single line without newlines"; emit_result ;; esac
+W="$(mktemp -d "${TMPDIR:-/tmp}/bash.rpm_key.XXXXXX")" || _fail "cannot create a temp directory"
+trap 'rm -rf "$W"' EXIT
+
+# key_info <file>: sets KEYID (16 hex, upper) and FILE_FPRS (all fingerprints incl. subkeys)
+key_info() {
+  command -v gpg >/dev/null 2>&1 || _fail "gpg is required to read the key ID from $1"
+  grep -q -- '-----BEGIN PGP PUBLIC KEY BLOCK-----' "$1" || _fail "Not a public key: $(_mask_url "$KEY")"
+  mkdir -m 700 "$W/gnupg" 2>/dev/null
+  GNUPGHOME="$W/gnupg" gpg --batch --with-colons --show-keys -- "$1" > "$W/colons" 2>"$W/err" \
+    || _fail "Failed to get keyid: $(cat "$W/err")"
+  KEYID="$(awk -F: '$1 == "pub" { print toupper($5); exit }' "$W/colons")"
+  FILE_FPRS=" $(awk -F: '$1 == "fpr" { printf "%s ", toupper($10) }' "$W/colons")"
+  [ -n "$KEYID" ] || _fail "Failed to get keyid"
+}
+
+KEYFILE="" KEYID=""
+_kid="${KEY//[[:space:]]/}"; _kid="${_kid#0[xX]}"
+if [[ "$KEY" == *"://"* ]]; then
+  case "$KEY" in http://*|https://*|ftp://*|file://*) ;; *) _fail "Not a valid key $(_mask_url "$KEY")" ;; esac
+  command -v curl >/dev/null 2>&1 || _fail "curl is required to fetch $(_mask_url "$KEY")"
+  copts=(-fsSL); [ "$VALIDATE_CERTS" = true ] || copts+=(-k)
+  curl "${copts[@]}" -o "$W/key" "$KEY" 2>"$W/err" \
+    || _fail "failed to fetch key at $(_mask_url "$KEY") , error was: $(_mask_url "$(cat "$W/err")")"
+  KEYFILE="$W/key"; key_info "$KEYFILE"
+elif [[ "$_kid" =~ ^[0-9A-Fa-f]{8}$|^[0-9A-Fa-f]{16}$|^[0-9A-Fa-f]{40}$ ]]; then
+  KEYID="${_kid^^}"
+elif [ -f "$KEY" ]; then
+  [ -r "$KEY" ] || _fail "Key file not readable: $KEY"
+  KEYFILE="$KEY"; key_info "$KEYFILE"
+else
+  _fail "Not a valid key $(_mask_url "$KEY")"
+fi
+
+# Installed keys: VERSION of gpg-pubkey packages (RPM 4: last 8 hex of the key
+# ID; RPM 6: longer). Read-only query, no sudo. A key matches when one value
+# is a suffix of the other (short ID, long ID and fingerprint all work).
+INSTALLED="$(rpm -q gpg-pubkey --qf '%{VERSION}\n' 2>/dev/null | tr '[:lower:]' '[:upper:]')" || INSTALLED=""
+MATCH=""
+for v in $INSTALLED; do
+  [[ "$v" =~ ^[0-9A-F]+$ ]] || continue
+  if [[ "$KEYID" == *"$v" || "$v" == *"$KEYID" ]]; then MATCH="$v"; break; fi
+done
 
 if [ "$STATE" = present ]; then
-  [ -n "$KEY_URL" ] || { FAILED=true; MSG="key is required when state=present"; emit_result; }
-  case "$KEY_URL" in
-    http://?*|https://?*|file://?*|/*) ;;
-    *) FAILED=true; MSG="key must be an http(s):// or file:// URL or an absolute path; got '$KEY_URL'"; emit_result ;;
-  esac
+  [ -z "$MATCH" ] || _emit false false "key $KEYID is already imported"
+  [ -n "$KEYFILE" ] || _fail "When importing a key, a valid file must be given"
+  for f in $WANT_FPRS; do
+    [[ "$FILE_FPRS" == *" $f "* ]] || _fail "The specified fingerprint, '${WANT_FPRS# }', does not match any key fingerprints in '${FILE_FPRS# }'"
+  done
+  [ "${ANSIBLE_CHECK_MODE:-false}" = true ] && _emit true false "key $KEYID would be imported"
+  out="$($S rpm --import "$KEYFILE" 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] || { RC="$rc"; _fail "rpm --import failed: $out"; }
+  _emit true false "key $KEYID imported"
+fi
+
+[ -n "$MATCH" ] || _emit false false "key $KEYID is not imported"
+[ "${ANSIBLE_CHECK_MODE:-false}" = true ] && _emit true false "key $KEYID would be removed"
+if [ "${#MATCH}" -le 8 ]; then
+  out="$($S rpm --erase --allmatches "gpg-pubkey-${MATCH,,}" 2>&1)"; rc=$?
 else
-  if [ -z "$KEY_ID" ] && [ -z "$KEY_URL" ]; then
-    FAILED=true; MSG="one of key_id, key is required when state=absent"; emit_result
-  fi
+  out="$($S rpmkeys --delete "$MATCH" 2>&1)"; rc=$?
 fi
-
-if [ -n "$KEY_ID" ]; then
-  _kid="${KEY_ID//[[:space:]]/}" # whitespace inside a fingerprint is tolerated (norm_keyid strips it)
-  _re='^(0x)?[0-9A-Fa-f]{8,40}$'
-  [[ "$_kid" =~ $_re ]] || { FAILED=true; MSG="key_id must be 8 to 40 hex digits, optionally prefixed with 0x; got '$KEY_ID'"; emit_result; }
-fi
-
-detect_sudo
-
-if ! command_exists rpm; then
-  FAILED=true; MSG="The 'rpm' command is required but not found on this system."; emit_result
-fi
-
-# Normalize key id to lowercase, strip 0x prefix and spaces for comparison.
-norm_keyid() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/^0x//; s/[[:space:]]//g'; }
-
-# List currently-imported gpg-pubkey ids (short 8-char + long form), lowercased.
-imported_keyids() {
-  $SUDO_PREFIX rpm -q gpg-pubkey --qf '%{VERSION}\n' 2>/dev/null \
-    | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:space:]]//g' | sort -u
-}
-
-# Map a key id to the gpg-pubkey package name rpm uses (gpg-pubkey-<id>).
-key_pkgname() {
-  local id; id="$(norm_keyid "$1")"
-  printf 'gpg-pubkey-%s' "${id:0:8}"
-}
-
-# =====================================================================
-# State: present
-# =====================================================================
-if [ "$STATE" = "present" ]; then
-  # Determine the key id we are about to import (when key_id given, trust it;
-  # otherwise we discover it after import via rpm -qi of the new package).
-  if [ -n "$KEY_ID" ]; then
-    TARGET_ID="$(norm_keyid "$KEY_ID")"
-    # Already imported (match short or long id)?
-    if imported_keyids | grep -qx "$TARGET_ID"; then
-      CHANGED=false; MSG="RPM key $TARGET_ID already present."; emit_result
-    fi
-  fi
-
-  # Check mode: without key_id the key would have to be fetched to compare it,
-  # so assume an import is needed.
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-    CHANGED=true; MSG="RPM key from $KEY_URL would be imported (check mode)."; emit_result
-  fi
-
-  # Fetch the key to a temp file (support http/https/file).
-  tmpkey="$(mktemp /tmp/rpmkey.XXXXXX)"
-  case "$KEY_URL" in
-    file://*|/*)
-      src="${KEY_URL#file://}"
-      if [ ! -r "$src" ]; then
-        rm -f "$tmpkey"
-        FAILED=true; MSG="Key file not readable: $src"; emit_result
-      fi
-      cp -f "$src" "$tmpkey" 2>/dev/null || { rm -f "$tmpkey"; FAILED=true; MSG="Failed to copy key file: $src"; emit_result; }
-      ;;
-    https://*)
-      curl_opts=(-fsSL)
-      [ "$VALIDATE_CERTS" = "false" ] && curl_opts+=(-k)
-      if ! command_exists curl; then
-        rm -f "$tmpkey"
-        FAILED=true; MSG="curl is required to fetch https key URLs."; emit_result
-      fi
-      if ! $SUDO_PREFIX curl "${curl_opts[@]}" "$KEY_URL" -o "$tmpkey" 2>/tmp/rpmkey.err.$$; then
-        err="$(cat /tmp/rpmkey.err.$$ 2>/dev/null)"; rm -f "$tmpkey" /tmp/rpmkey.err.$$
-        FAILED=true; MSG="Failed to fetch key from $KEY_URL: $err"; emit_result
-      fi
-      rm -f /tmp/rpmkey.err.$$
-      ;;
-    http://*)
-      curl_opts=(-fsSL)
-      [ "$VALIDATE_CERTS" = "false" ] && curl_opts+=(-k)
-      if ! command_exists curl; then
-        rm -f "$tmpkey"
-        FAILED=true; MSG="curl is required to fetch http key URLs."; emit_result
-      fi
-      if ! $SUDO_PREFIX curl "${curl_opts[@]}" "$KEY_URL" -o "$tmpkey" 2>/tmp/rpmkey.err.$$; then
-        err="$(cat /tmp/rpmkey.err.$$ 2>/dev/null)"; rm -f "$tmpkey" /tmp/rpmkey.err.$$
-        FAILED=true; MSG="Failed to fetch key from $KEY_URL: $err"; emit_result
-      fi
-      rm -f /tmp/rpmkey.err.$$
-      ;;
-    *)
-      rm -f "$tmpkey"
-      FAILED=true; MSG="Unsupported key URL scheme: $KEY_URL (use file://, http://, or https://)."; emit_result
-      ;;
-  esac
-
-  # Import.
-  run_cmd $SUDO_PREFIX rpm --import "$tmpkey"
-  rm -f "$tmpkey"
-
-  if [ "$RUN_RC" -ne 0 ]; then
-    FAILED=true; RC="$RUN_RC"; MSG="rpm --import failed: $RUN_STDOUT"; emit_result
-  fi
-
-  # Discover the imported key id for reporting.
-  imported="$(imported_keyids | tail -1)"
-  if [ -z "$imported" ]; then
-    CHANGED=true; MSG="RPM key imported from $KEY_URL."; emit_result
-  fi
-
-  # If a key_id was requested, verify the imported key matches.
-  if [ -n "$TARGET_ID" ]; then
-    if ! imported_keyids | grep -qx "$TARGET_ID"; then
-      FAILED=true; MSG="Imported key does not match requested key_id $TARGET_ID."; emit_result
-    fi
-  fi
-
-  CHANGED=true
-  [ -n "$imported" ] && MSG="RPM key $imported imported from $KEY_URL." || MSG="RPM key imported from $KEY_URL."
-  emit_result
-fi
-
-# =====================================================================
-# State: absent
-# =====================================================================
-remove_id=""
-if [ -n "$KEY_ID" ]; then
-  remove_id="$(norm_keyid "$KEY_ID")"
-  # Accept either the long id or its 8-char short form.
-  if ! imported_keyids | grep -qx "$remove_id"; then
-    short="${remove_id:0:8}"
-    if imported_keyids | grep -qx "$short"; then remove_id="$short"; fi
-  fi
-else
-  # Derive key id from the key URL basename (e.g. RPM-GPG-KEY-foo -> foo).
-  base="$(basename "$KEY_URL")"
-  remove_id="$(printf '%s' "$base" | sed -E 's/^RPM-GPG-KEY-//I; s/^GPG-KEY-//I' | tr '[:upper:]' '[:lower:]')"
-fi
-
-pkgname="$(key_pkgname "$remove_id")"
-
-if ! $SUDO_PREFIX rpm -q "$pkgname" >/dev/null 2>&1; then
-  CHANGED=false; MSG="RPM key $pkgname not present; nothing to remove."; emit_result
-fi
-
-run_cmd $SUDO_PREFIX rpm -e "$pkgname"
-if [ "$RUN_RC" -ne 0 ]; then
-  FAILED=true; RC="$RUN_RC"; MSG="rpm -e $pkgname failed: $RUN_STDOUT"; emit_result
-fi
-
-CHANGED=true; MSG="RPM key $pkgname removed."; emit_result
+[ "$rc" -eq 0 ] || { RC="$rc"; _fail "removing key $KEYID failed: $out"; }
+_emit true false "key $KEYID removed"

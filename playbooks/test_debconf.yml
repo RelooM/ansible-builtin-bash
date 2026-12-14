@@ -60,10 +60,10 @@
         fail_msg: "expected validation failure, got: {{ neg_name }}"
         quiet: true
 
-    - name: NEG bash.debconf — rejects missing question
+    - name: NEG bash.debconf — rejects question without vtype/value (brother rule)
       bash.debconf:
         name: nonexistent-neg-test
-        value: x
+        question: nonexistent-neg-test/q
       register: neg_question
       ignore_errors: true
     - name: NEG ASSERT — missing question rejected
@@ -71,7 +71,7 @@
         that:
           - neg_question is failed
           - neg_question is not changed
-          - "'question is required' in neg_question.msg"
+          - "'when supplying a question you must supply a valid vtype and value' in neg_question.msg"
         fail_msg: "expected validation failure, got: {{ neg_question }}"
         quiet: true
 
@@ -125,11 +125,25 @@
         fail_msg: "expected validation failure, got: {{ neg_unseen }}"
         quiet: true
 
+    - name: NEG bash.debconf — removed non-brother option state
+      bash.debconf:
+        name: nonexistent-neg-test
+        state: present
+      register: neg_state
+      ignore_errors: true
+    - name: NEG ASSERT — state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state is failed
+          - "'Unsupported parameter(s): state' in neg_state.msg"
+        quiet: true
+
     - name: NEG bash.debconf — rejects bad use_sudo
       bash.debconf:
         name: nonexistent-neg-test
         question: nonexistent-neg-test/q
         value: x
+        vtype: string
         use_sudo: maybe
       register: neg_sudo
       ignore_errors: true
@@ -192,7 +206,6 @@
             question: "{{ dc_key }}"
             vtype: boolean
             value: "false"
-            state: present
           register: dc_r1
 
         - name: bash.debconf — set selection to false (idempotent)
@@ -201,7 +214,6 @@
             question: "{{ dc_key }}"
             vtype: boolean
             value: "false"
-            state: present
           register: dc_r2
 
         - name: ASSERT — set changed on first run, idempotent after

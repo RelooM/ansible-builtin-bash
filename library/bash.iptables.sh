@@ -109,100 +109,28 @@ fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.iptables
-# description: Manages iptables rules — pure Bash.
+# description: Manages iptables rules — pure Bash. Brother: ansible.builtin.iptables.
 # options:
-#   table:
-#     description: The iptables table to operate on.
-#     required: false
-#     type: str
-#     default: "filter"
-#     choices: ["filter", "nat", "mangle", "raw", "security"]
-#   chain:
-#     description: The chain to operate on.
-#     required: true
-#     type: str
-#   rule_num:
-#     description: The rule number to delete/insert.
-#     required: false
-#     type: int
-#   action:
-#     description: Whether to insert (-I) or append (-A) a rule.
-#     required: false
-#     type: str
-#     default: "append"
-#     choices: ["insert", "append"]
-#   protocol:
-#     description: The protocol to match.
-#     required: false
-#     type: str
-#   source:
-#     description: Source specification (address[/mask]).
-#     required: false
-#     type: str
-#   destination:
-#     description: Destination specification (address[/mask]).
-#     required: false
-#     type: str
-#   jump:
-#     description: Target of the rule (e.g., ACCEPT, DROP, REJECT, RETURN).
-#     required: false
-#     type: str
-#   in_interface:
-#     description: Name of the interface via which a packet was received.
-#     required: false
-#     type: str
-#   out_interface:
-#     description: Name of the interface via which a packet is going to be sent.
-#     required: false
-#     type: str
-#   fragment:
-#     description: Match second and further fragments of fragmented packets.
-#     required: false
-#     type: bool
-#     default: false
-#   gateway:
-#     description: The gateway to use for the rule.
-#     required: false
-#     type: str
-#   set_counters:
-#     description: Set packet and byte counters during insert/delete/append.
-#     required: false
-#     type: str
-#   destination_port:
-#     description: Destination port or port range to match.
-#     required: false
-#     type: str
-#   source_port:
-#     description: Source port or port range to match.
-#     required: false
-#     type: str
-#   to_ports:
-#     description: Destination port range for REDIRECT, DNAT, SNAT, and MASQUERADE.
-#     required: false
-#     type: str
-#   to_source:
-#     description: Source address for SNAT, MASQUERADE, REDIRECT.
-#     required: false
-#     type: str
-#   to_destination:
-#     description: Destination address for DNAT, SNAT, MASQUERADE, REDIRECT.
-#     required: false
-#     type: str
-#   state:
-#     description: Whether the rule should be present or absent.
-#     required: true
-#     type: str
-#     choices: ["present", "absent"]
-#   wait:
-#     description: Maximum seconds to wait for xtables lock.
-#     required: false
-#     type: int
-#   use_sudo:
-#     description: Whether to sudo the operations. 'auto' (default) sudo if not root.
-#     required: false
-#     type: str
-#     default: "auto"
-#     choices: ["auto", true, false]
+#   table: {default: filter, choices: [filter, nat, mangle, raw, security]}
+#   chain: {type: str, description: "Required except for flush of a whole table"}
+#   state: {default: present, choices: [present, absent]}
+#   action: {default: append, choices: [append, insert]}
+#   rule_num: {type: int, description: "With action=insert; default position 1"}
+#   ip_version: {default: ipv4, choices: [ipv4, ipv6]}   # both: not supported yet (see docs/COVERAGE.md)
+#   protocol, source, destination, in_interface, out_interface, jump, gateway, set_counters, to_ports, to_source, to_destination: str
+#   destination_port, source_port: {type: str, description: "single port, service name or first:last range"}
+#   destination_ports: {type: list, description: "-m multiport --dports; needs protocol"}
+#   match: {type: list, description: "-m <name> for each entry"}
+#   ctstate: {type: list, description: "-m conntrack --ctstate A,B"}
+#   comment: {type: str, description: "-m comment --comment"}
+#   fragment: {type: bool, default: false, description: "-f"}
+#   policy: {choices: [ACCEPT, DROP, QUEUE, RETURN], description: "iptables -P <chain>"}
+#   flush: {type: bool, default: false, description: "iptables -F [chain]"}
+#   wait: {type: int}
+#   use_sudo: {default: auto, choices: [auto, true, false]}
+# Not supported yet (fail with a message): chain_management, dst_range, gid_owner, goto, icmp_type,
+#   limit, limit_burst, log_level, log_prefix, match_set, match_set_flags, numeric, reject_with,
+#   set_dscp_mark, set_dscp_mark_class, src_range, syn, tcp_flags, uid_owner, ip_version=both.
 
 set -euo pipefail
 
@@ -214,6 +142,8 @@ MSG=""
 RESULTS=()
 STDOUT=""
 STDERR=""
+RC=0
+SUDO_PREFIX=""
 
 # ---- Defaults ----
 table="filter"
@@ -230,22 +160,20 @@ fragment=false
 gateway=""
 set_counters=""
 destination_port=""
+destination_ports=""
 source_port=""
 to_ports=""
 to_source=""
 to_destination=""
-state=""
+state="present"
 wait=""
 use_sudo="auto"
-# Accepted, not implemented (documented in docs/bash.iptables.md): validated only.
-ip_version=""
+ip_version="ipv4"
 match=""
 comment=""
 ctstate=""
-v_set=""
-v_flush=""
+flush=false
 policy=""
-rule=""
 
 # ---- Helper: JSON-safe string quoting ----
 jq_safe() {
@@ -254,9 +182,10 @@ jq_safe() {
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
   s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
+  s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
+jq_bool() { case "$1" in true|false) printf '%s' "$1" ;; *) jq_safe "$1" ;; esac; }
 
 # ---- Helper: emit JSON result and exit ----
 emit_result() {
@@ -283,25 +212,17 @@ emit_result() {
 
   out+=",\"invocation\": {\"module_args\": {"
   out+="\"table\": $(jq_safe "$table")"
-  out+=",\"chain\": $(jq_safe "$chain")"
-  out+=",\"rule_num\": $(jq_safe "$rule_num")"
-  out+=",\"action\": $(jq_safe "$action")"
-  out+=",\"protocol\": $(jq_safe "$protocol")"
-  out+=",\"source\": $(jq_safe "$source")"
-  out+=",\"destination\": $(jq_safe "$destination")"
-  out+=",\"jump\": $(jq_safe "$jump")"
-  out+=",\"in_interface\": $(jq_safe "$in_interface")"
-  out+=",\"out_interface\": $(jq_safe "$out_interface")"
-  out+=",\"fragment\": $(jq_safe "$fragment")"
-  out+=",\"gateway\": $(jq_safe "$gateway")"
-  out+=",\"set_counters\": $(jq_safe "$set_counters")"
-  out+=",\"destination_port\": $(jq_safe "$destination_port")"
-  out+=",\"source_port\": $(jq_safe "$source_port")"
-  out+=",\"to_ports\": $(jq_safe "$to_ports")"
-  out+=",\"to_source\": $(jq_safe "$to_source")"
-  out+=",\"to_destination\": $(jq_safe "$to_destination")"
   out+=",\"state\": $(jq_safe "$state")"
-  out+=",\"wait\": $(jq_safe "$wait")"
+  out+=",\"action\": $(jq_safe "$action")"
+  out+=",\"ip_version\": $(jq_safe "$ip_version")"
+  local k
+  for k in chain rule_num protocol source destination jump in_interface out_interface gateway \
+           set_counters destination_port destination_ports source_port to_ports to_source to_destination \
+           wait match ctstate comment policy; do
+    [ -n "${!k}" ] && out+=",\"$k\": $(jq_safe "${!k}")"
+  done
+  out+=",\"fragment\": $(jq_bool "$fragment")"
+  out+=",\"flush\": $(jq_bool "$flush")"
   out+=",\"use_sudo\": $(jq_safe "$use_sudo")"
   out+="}}}"
 
@@ -314,18 +235,12 @@ command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# Always sudo -n.
 detect_sudo() {
   SUDO_PREFIX=""
-  case "$use_sudo" in
-    auto)
-      if [ "$(id -u)" -ne 0 ]; then
-        if command_exists sudo; then SUDO_PREFIX="sudo -n"; else FAILED=true; MSG="Running as non-root but sudo is not available."; emit_result; fi
-      fi
-      ;;
-    true|True|TRUE|1|yes)
-      if command_exists sudo; then SUDO_PREFIX="sudo -n"; else FAILED=true; MSG="use_sudo=true but sudo is not installed."; emit_result; fi
-      ;;
-  esac
+  if [ "$use_sudo" = true ] || { [ "$use_sudo" = auto ] && [ "$(id -u)" -ne 0 ]; }; then
+    if command_exists sudo; then SUDO_PREFIX="sudo -n"; else FAILED=true; MSG="sudo is required (use_sudo=$use_sudo) but not found."; emit_result; fi
+  fi
 }
 
 run_cmd() {
@@ -347,85 +262,98 @@ run_cmd() {
   return 0
 }
 
-# ---- Argument parsing ----
-while [ $# -gt 0 ]; do
-  case "$1" in
-    table=*) table="${1#*=}" ;;
-    chain=*) chain="${1#*=}" ;;
-    rule_num=*) rule_num="${1#*=}" ;;
-    action=*) action="${1#*=}" ;;
-    protocol=*) protocol="${1#*=}" ;;
-    source=*) source="${1#*=}" ;;
-    destination=*) destination="${1#*=}" ;;
-    jump=*) jump="${1#*=}" ;;
-    in_interface=*) in_interface="${1#*=}" ;;
-    out_interface=*) out_interface="${1#*=}" ;;
-    fragment=*) fragment="${1#*=}" ;;
-    gateway=*) gateway="${1#*=}" ;;
-    set_counters=*) set_counters="${1#*=}" ;;
-    destination_port=*) destination_port="${1#*=}" ;;
-    source_port=*) source_port="${1#*=}" ;;
-    to_ports=*) to_ports="${1#*=}" ;;
-    to_source=*) to_source="${1#*=}" ;;
-    to_destination=*) to_destination="${1#*=}" ;;
-    state=*) state="${1#*=}" ;;
-    wait=*) wait="${1#*=}" ;;
-    use_sudo=*) use_sudo="${1#*=}" ;;
-    ip_version=*) ip_version="${1#*=}" ;;  # accepted, not implemented
-    match=*) match="${1#*=}" ;;  # accepted, not implemented
-    comment=*) comment="${1#*=}" ;;  # accepted, not implemented
-    ctstate=*) ctstate="${1#*=}" ;;  # accepted, not implemented
-    set=*) v_set="${1#*=}" ;;  # accepted, not implemented
-    flush=*) v_flush="${1#*=}" ;;  # accepted, not implemented
-    policy=*) policy="${1#*=}" ;;  # accepted, not implemented
-    rule=*) rule="${1#*=}" ;;  # accepted, not implemented
-  esac
-  shift
-done
+# Read-only query (needs root too): sets STDOUT/STDERR/RC, ignores check mode.
+run_query() {
+  local args=()
+  if [ -n "$SUDO_PREFIX" ]; then args+=($SUDO_PREFIX); fi
+  args+=("$@")
+  set +e
+  local tmp_stderr
+  tmp_stderr=$(mktemp)
+  STDOUT=$("${args[@]}" 2>"$tmp_stderr")
+  RC=$?
+  STDERR=$(cat "$tmp_stderr")
+  rm -f "$tmp_stderr"
+  return 0
+}
 
-# ---- Validate input (before any host access) ----
 _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 _fail() { FAILED=true; MSG="$1"; emit_result; }
 
+# ---- Parse and validate input (before any host access) ----
 _unknown=""
 for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  _v="${_a#*=}"
   case "${_a%%=*}" in
-    table|chain|rule_num|action|protocol|source|destination|jump|in_interface|out_interface|\
-    fragment|gateway|set_counters|destination_port|source_port|to_ports|to_source|to_destination|\
-    state|wait|use_sudo) ;;
-    ip_version|match|comment|ctstate|set|flush|policy|rule) ;;  # accepted, not implemented
-    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+    table) table="$_v" ;;
+    chain) chain="$_v" ;;
+    rule_num) rule_num="$_v" ;;
+    action) action="$_v" ;;
+    protocol) protocol="$_v" ;;
+    source) source="$_v" ;;
+    destination) destination="$_v" ;;
+    jump) jump="$_v" ;;
+    in_interface) in_interface="$_v" ;;
+    out_interface) out_interface="$_v" ;;
+    fragment) fragment="$_v" ;;
+    gateway) gateway="$_v" ;;
+    set_counters) set_counters="$_v" ;;
+    destination_port) destination_port="$_v" ;;
+    destination_ports) destination_ports="$_v" ;;
+    source_port) source_port="$_v" ;;
+    to_ports) to_ports="$_v" ;;
+    to_source) to_source="$_v" ;;
+    to_destination) to_destination="$_v" ;;
+    state) state="$_v" ;;
+    wait) wait="$_v" ;;
+    use_sudo) use_sudo="$_v" ;;
+    ip_version) ip_version="$_v" ;;
+    match) match="$_v" ;;
+    comment) comment="$_v" ;;
+    ctstate) ctstate="$_v" ;;
+    flush) flush="$_v" ;;
+    policy) policy="$_v" ;;
+    chain_management|dst_range|gid_owner|goto|icmp_type|limit|limit_burst|log_level|log_prefix|\
+    match_set|match_set_flags|numeric|reject_with|set_dscp_mark|set_dscp_mark_class|src_range|syn|\
+    tcp_flags|uid_owner)
+      _fail "${_a%%=*} is not supported yet (see docs/COVERAGE.md)" ;;
+    *) case ", $_unknown, " in *", ${_a%%=*}, "*) ;; *) _unknown+="${_unknown:+, }${_a%%=*}" ;; esac ;;
   esac
 done
 [ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
-
-[ -n "$chain" ] || _fail "chain is required"
-[ -n "$state" ] || _fail "state is required"
 
 case "$table" in
   filter|nat|mangle|raw|security) ;;
   *) _fail "table must be one of: filter, nat, mangle, raw, security; got '$table'" ;;
 esac
-
 case "$action" in
   insert|append) ;;
   *) _fail "action must be one of: insert, append; got '$action'" ;;
 esac
-
 case "$state" in
   present|absent) ;;
   *) _fail "state must be one of: present, absent; got '$state'" ;;
 esac
-
 case "$ip_version" in
-  ""|ipv4|ipv6) ;;
+  ipv4|ipv6) ;;
+  both) _fail "ip_version=both is not supported yet (see docs/COVERAGE.md)" ;;
   *) _fail "ip_version must be one of: ipv4, ipv6; got '$ip_version'" ;;
 esac
-
 case "$policy" in
   ""|ACCEPT|DROP|QUEUE|RETURN) ;;
   *) _fail "policy must be one of: ACCEPT, DROP, QUEUE, RETURN; got '$policy'" ;;
 esac
+
+for _b in fragment flush; do
+  _v="${!_b}"
+  if [ -n "$_v" ]; then
+    _n="$(_norm_bool "$_v")"
+    [ "$_n" != INVALID ] || _fail "$_b must be a boolean (true/false/yes/no); got '$_v'"
+    printf -v "$_b" '%s' "$_n"
+  fi
+done
+[ -n "$fragment" ] || fragment=false
+[ -n "$flush" ] || flush=false
 
 if [ -n "$protocol" ]; then
   # Any protocol name from /etc/protocols (tcp, sctp, esp, gre, ...) or a number 0-255,
@@ -440,42 +368,46 @@ fi
 
 [ -z "$rule_num" ] || [[ "$rule_num" =~ ^[0-9]+$ ]] || _fail "rule_num must be a non-negative integer; got '$rule_num'"
 [ -z "$wait" ] || [[ "$wait" =~ ^[0-9]+$ ]] || _fail "wait must be a non-negative integer; got '$wait'"
-if [ "$action" = insert ] && [ "$state" = present ] && [ -z "$rule_num" ]; then
-  _fail "rule_num is required when action=insert"
+if [ -n "$rule_num" ] && { [ "$action" != insert ] || [ "$state" != present ]; }; then
+  _fail "rule_num is only used with action=insert and state=present"
 fi
 
-for _b in fragment v_set v_flush; do
-  _v="${!_b}"
-  if [ -n "$_v" ]; then
-    _n="$(_norm_bool "$_v")"
-    _label="$_b"; [ "$_b" = v_set ] && _label=set; [ "$_b" = v_flush ] && _label=flush
-    [ "$_n" != INVALID ] || _fail "$_label must be a boolean (true/false/yes/no); got '$_v'"
-    printf -v "$_b" '%s' "$_n"
-  fi
-done
-[ -n "$fragment" ] || fragment=false
-
-for _p in source_port destination_port; do
-  _v="${!_p}"
-  if [ -n "$_v" ]; then
-    # Ports, service names, ranges (':'), comma lists, optional leading '!'; no whitespace/metacharacters.
-    [[ "$_v" =~ ^!?[A-Za-z0-9_.+:,-]+$ ]] || _fail "$_p must be a port, service name or range (e.g. 80, 80:443, 80,443, http); got '$_v'"
-    # Purely numeric parts must be valid ports.
-    while IFS= read -r _n; do
-      [[ "$_n" =~ ^[0-9]+$ ]] || continue
-      [ "${#_n}" -le 5 ] && [ "$((10#$_n))" -ge 0 ] && [ "$((10#$_n))" -le 65535 ] || _fail "$_p must be between 0 and 65535; got '$_v'"
-    done < <(printf '%s\n' "${_v#!}" | tr ':,' '\n\n')
-  fi
-done
+_check_port() {  # _check_port <param> <value>
+  local p="$1" v="$2" n
+  # A port, service name, or first:last range, optionally negated with '!'. No commas: use destination_ports.
+  [[ "$v" =~ ^!?[A-Za-z0-9_.+:-]+$ ]] || _fail "$p must be a single port, service name or range (e.g. 80, 80:443, http); got '$v' (for a list use destination_ports)"
+  while IFS= read -r n; do
+    [[ "$n" =~ ^[0-9]+$ ]] || continue
+    [ "${#n}" -le 5 ] && [ "$((10#$n))" -le 65535 ] || _fail "$p must be between 0 and 65535; got '$v'"
+  done < <(printf '%s\n' "${v#!}" | tr ':' '\n')
+}
+[ -z "$source_port" ] || _check_port source_port "$source_port"
+[ -z "$destination_port" ] || _check_port destination_port "$destination_port"
+if [ -n "$destination_ports" ]; then
+  [ -z "$destination_port" ] || _fail "destination_ports and destination_port are mutually exclusive"
+  IFS=',' read -r -a _dps <<< "$destination_ports"
+  for _d in "${_dps[@]}"; do _check_port destination_ports "$_d"; done
+  [ -n "$protocol" ] || _fail "destination_ports requires protocol (tcp, udp, ...)"
+fi
 
 if [ -n "$ctstate" ]; then
   IFS=',' read -r -a _cts <<< "$ctstate"
   for _c in "${_cts[@]}"; do
     case "$_c" in
-      NEW|ESTABLISHED|RELATED|INVALID|UNTRACKED) ;;
-      *) _fail "ctstate must be a comma-separated list of: NEW, ESTABLISHED, RELATED, INVALID, UNTRACKED; got '$ctstate'" ;;
+      NEW|ESTABLISHED|RELATED|INVALID|UNTRACKED|SNAT|DNAT) ;;
+      *) _fail "ctstate must be a list of: NEW, ESTABLISHED, RELATED, INVALID, UNTRACKED, SNAT, DNAT; got '$ctstate'" ;;
     esac
   done
+fi
+if [ -n "$match" ]; then
+  IFS=',' read -r -a _ms <<< "$match"
+  for _m in "${_ms[@]}"; do
+    [[ "$_m" =~ ^[a-z0-9_]+$ ]] || _fail "match must be a list of iptables match module names (letters, digits, _); got '$match'"
+  done
+fi
+if [ -n "$comment" ]; then
+  [[ "$comment" != *$'\n'* ]] || _fail "comment must be a single line"
+  [ "${#comment}" -le 256 ] || _fail "comment must be at most 256 characters"
 fi
 
 if [ -n "$to_destination" ] && [ "$jump" != "DNAT" ]; then _fail "to_destination requires jump=DNAT"; fi
@@ -488,130 +420,114 @@ case "${use_sudo,,}" in
   *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
 esac
 
+# What is being asked for?
+rule_opts=""
+for _k in protocol source destination jump in_interface out_interface gateway set_counters \
+          destination_port destination_ports source_port to_ports to_source to_destination match ctstate comment; do
+  [ -z "${!_k}" ] || rule_opts+="${rule_opts:+, }$_k"
+done
+[ "$fragment" = false ] || rule_opts+="${rule_opts:+, }fragment"
+
+if [ "$flush" = true ] || [ -n "$policy" ]; then
+  [ -z "$rule_opts" ] || _fail "flush/policy cannot be combined with rule options ($rule_opts)"
+  [ "$flush" = false ] || [ -z "$policy" ] || _fail "flush and policy cannot be combined"
+  [ -n "$policy" ] && [ -z "$chain" ] && _fail "policy requires chain"
+else
+  [ -n "$chain" ] || _fail "chain is required"
+fi
+
 detect_sudo
 
-# Check if rule exists
-rule_exists() {
-  full_cmd=()
-  if [ -n "$SUDO_PREFIX" ]; then full_cmd+=($SUDO_PREFIX); fi
-  full_cmd+=(iptables)
-  [ -n "$wait" ] && full_cmd+=("--wait" "$wait")
-  full_cmd+=("-t" "$table" "-C" "$chain")
-  [ -n "$protocol" ] && full_cmd+=("-p" "$protocol")
-  [ -n "$source" ] && full_cmd+=("-s" "$source")
-  [ -n "$destination" ] && full_cmd+=("-d" "$destination")
-  [ -n "$jump" ] && full_cmd+=("-j" "$jump")
-  [ -n "$in_interface" ] && full_cmd+=("-i" "$in_interface")
-  [ -n "$out_interface" ] && full_cmd+=("-o" "$out_interface")
-  [ "$fragment" = true ] && full_cmd+=("-f")
-  [ -n "$gateway" ] && full_cmd+=("--gateway" "$gateway")
-  [ -n "$set_counters" ] && full_cmd+=("--set-counters" "$set_counters")
-  [ -n "$destination_port" ] && full_cmd+=("--dport" "$destination_port")
-  [ -n "$source_port" ] && full_cmd+=("--sport" "$source_port")
-  [ -n "$to_ports" ] && full_cmd+=("--to-ports" "$to_ports")
-  [ -n "$to_source" ] && full_cmd+=("--to-source" "$to_source")
-  [ -n "$to_destination" ] && full_cmd+=("--to-destination" "$to_destination")
-  set +e
-  "${full_cmd[@]}" >/dev/null 2>&1
-  local rc=$?
-  set -e
-  return $rc
-}
+# sbin tools are not on non-root PATH on Debian/RHEL; append fallbacks (lowest priority).
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+IPT=iptables; [ "$ip_version" = ipv6 ] && IPT=ip6tables
+command_exists "$IPT" || _fail "$IPT command not found"
 
-# Main logic
-CMD=()
-case "$state" in
-  present)
-    if ! rule_exists; then
-      CHANGED=true
-      
-      CMD=()
-      if [ -n "$SUDO_PREFIX" ]; then CMD+=($SUDO_PREFIX); fi
-      CMD+=(iptables)
-      [ -n "$wait" ] && CMD+=("--wait" "$wait")
-      CMD+=("-t" "$table")
-      
-      case "$action" in
-        insert)
-          [ -z "$rule_num" ] && { FAILED=true; MSG="rule_num is required for action=insert"; emit_result; }
-          CMD+=("-I" "$chain" "$rule_num")
-          ;;
-        append|*)
-          CMD+=("-A" "$chain")
-          ;;
-      esac
-      
-      [ -n "$protocol" ] && CMD+=("-p" "$protocol")
-      [ -n "$source" ] && CMD+=("-s" "$source")
-      [ -n "$destination" ] && CMD+=("-d" "$destination")
-      [ -n "$jump" ] && CMD+=("-j" "$jump")
-      [ -n "$in_interface" ] && CMD+=("-i" "$in_interface")
-      [ -n "$out_interface" ] && CMD+=("-o" "$out_interface")
-      [ "$fragment" = true ] && CMD+=("-f")
-      [ -n "$gateway" ] && CMD+=("--gateway" "$gateway")
-      [ -n "$set_counters" ] && CMD+=("--set-counters" "$set_counters")
-      [ -n "$destination_port" ] && CMD+=("--dport" "$destination_port")
-      [ -n "$source_port" ] && CMD+=("--sport" "$source_port")
-      [ -n "$to_ports" ] && CMD+=("--to-ports" "$to_ports")
-      [ -n "$to_source" ] && CMD+=("--to-source" "$to_source")
-      [ -n "$to_destination" ] && CMD+=("--to-destination" "$to_destination")
-      
-      run_cmd "${CMD[@]}"
-      if [ "$RC" -ne 0 ]; then
-        FAILED=true
-        MSG="Failed to add iptables rule: $STDERR"
-        emit_result
-      fi
-      
-      RESULTS+=("Added iptables rule in table '$table' chain '$chain'")
-    else
+base=("$IPT")
+[ -n "$wait" ] && base+=(--wait "$wait")
+base+=(-t "$table")
+
+# ---- flush ----
+if [ "$flush" = true ]; then
+  run_query "${base[@]}" -S ${chain:+"$chain"}
+  [ "$RC" -eq 0 ] || _fail "iptables -S failed: $STDERR"
+  if ! grep -q '^-A ' <<< "$STDOUT"; then
+    RESULTS+=("Nothing to flush in table '$table'${chain:+ chain '$chain'}")
+  else
+    run_cmd "${base[@]}" -F ${chain:+"$chain"}
+    [ "$RC" -eq 0 ] || _fail "Failed to flush: $STDERR"
+    CHANGED=true; RESULTS+=("Flushed table '$table'${chain:+ chain '$chain'}")
+  fi
+# ---- policy ----
+elif [ -n "$policy" ]; then
+  run_query "${base[@]}" -S "$chain"
+  [ "$RC" -eq 0 ] || _fail "iptables -S $chain failed: $STDERR"
+  _cur=""
+  while IFS= read -r _l; do [[ "$_l" == "-P $chain "* ]] && _cur="${_l##* }"; done <<< "$STDOUT"
+  [ -n "$_cur" ] || _fail "chain '$chain' has no policy (only built-in chains do)"
+  if [ "$_cur" = "$policy" ]; then
+    RESULTS+=("Policy of chain '$chain' is already $policy")
+  else
+    run_cmd "${base[@]}" -P "$chain" "$policy"
+    [ "$RC" -eq 0 ] || _fail "Failed to set policy: $STDERR"
+    CHANGED=true; RESULTS+=("Set policy of chain '$chain' to $policy")
+  fi
+else
+  # ---- rule ----
+  # One builder for -C, -A/-I and -D so the check always sees exactly the rule that is added.
+  rule=()
+  [ -n "$protocol" ] && rule+=(-p "$protocol")
+  [ -n "$source" ] && rule+=(-s "$source")
+  [ -n "$destination" ] && rule+=(-d "$destination")
+  [ -n "$in_interface" ] && rule+=(-i "$in_interface")
+  [ -n "$out_interface" ] && rule+=(-o "$out_interface")
+  [ "$fragment" = true ] && rule+=(-f)
+  if [ -n "$match" ]; then IFS=',' read -r -a _ms <<< "$match"; for _m in "${_ms[@]}"; do rule+=(-m "$_m"); done; fi
+  [ -n "$ctstate" ] && rule+=(-m conntrack --ctstate "$ctstate")
+  [ -n "$comment" ] && rule+=(-m comment --comment "$comment")
+  [ -n "$source_port" ] && rule+=(--sport "$source_port")
+  [ -n "$destination_port" ] && rule+=(--dport "$destination_port")
+  [ -n "$destination_ports" ] && rule+=(-m multiport --dports "$destination_ports")
+  [ -n "$set_counters" ] && rule+=(--set-counters "$set_counters")
+  [ -n "$jump" ] && rule+=(-j "$jump")
+  [ -n "$gateway" ] && rule+=(--gateway "$gateway")
+  [ -n "$to_ports" ] && rule+=(--to-ports "$to_ports")
+  [ -n "$to_source" ] && rule+=(--to-source "$to_source")
+  [ -n "$to_destination" ] && rule+=(--to-destination "$to_destination")
+
+  # iptables -C: 0 = rule exists, 1 = no such rule, anything else is an error.
+  run_query "${base[@]}" -C "$chain" "${rule[@]}"
+  case "$RC" in
+    0) exists=true ;;
+    1) exists=false ;;
+    *) _fail "iptables -C failed (rc=$RC): $STDERR" ;;
+  esac
+
+  if [ "$state" = present ]; then
+    if [ "$exists" = true ]; then
       RESULTS+=("iptables rule already present in table '$table' chain '$chain'")
-    fi
-    ;;
-  
-  absent)
-    if rule_exists; then
+    else
+      if [ "$action" = insert ]; then pos=(-I "$chain" "${rule_num:-1}"); else pos=(-A "$chain"); fi
+      run_cmd "${base[@]}" "${pos[@]}" "${rule[@]}"
+      [ "$RC" -eq 0 ] || _fail "Failed to add iptables rule: $STDERR"
       CHANGED=true
-      CMD=()
-      if [ -n "$SUDO_PREFIX" ]; then CMD+=($SUDO_PREFIX); fi
-      CMD+=(iptables)
-      [ -n "$wait" ] && CMD+=("--wait" "$wait")
-      CMD+=("-t" "$table")
-      CMD+=("-D" "$chain")
-      
-      [ -n "$protocol" ] && CMD+=("-p" "$protocol")
-      [ -n "$source" ] && CMD+=("-s" "$source")
-      [ -n "$destination" ] && CMD+=("-d" "$destination")
-      [ -n "$jump" ] && CMD+=("-j" "$jump")
-      [ -n "$in_interface" ] && CMD+=("-i" "$in_interface")
-      [ -n "$out_interface" ] && CMD+=("-o" "$out_interface")
-      [ "$fragment" = true ] && CMD+=("-f")
-      [ -n "$gateway" ] && CMD+=("--gateway" "$gateway")
-      [ -n "$set_counters" ] && CMD+=("--set-counters" "$set_counters")
-      [ -n "$destination_port" ] && CMD+=("--dport" "$destination_port")
-      [ -n "$source_port" ] && CMD+=("--sport" "$source_port")
-      [ -n "$to_ports" ] && CMD+=("--to-ports" "$to_ports")
-      [ -n "$to_source" ] && CMD+=("--to-source" "$to_source")
-      [ -n "$to_destination" ] && CMD+=("--to-destination" "$to_destination")
-      
-      run_cmd "${CMD[@]}"
-      if [ "$RC" -ne 0 ]; then
-        FAILED=true
-        MSG="Failed to delete iptables rule: $STDERR"
-        emit_result
-      fi
-      
+      RESULTS+=("Added iptables rule in table '$table' chain '$chain'")
+    fi
+  else
+    if [ "$exists" = true ]; then
+      run_cmd "${base[@]}" -D "$chain" "${rule[@]}"
+      [ "$RC" -eq 0 ] || _fail "Failed to delete iptables rule: $STDERR"
+      CHANGED=true
       RESULTS+=("Deleted iptables rule from table '$table' chain '$chain'")
     else
       RESULTS+=("iptables rule already absent from table '$table' chain '$chain'")
     fi
-    ;;
-esac
-
-if [ "$CHANGED" = false ]; then
-  MSG="Nothing to do — iptables rule is already in the desired state"
-else
-  MSG="iptables rule updated successfully"
+  fi
 fi
 
+if [ "$CHANGED" = false ]; then
+  MSG="Nothing to do — iptables is already in the desired state"
+else
+  MSG="iptables updated successfully"
+fi
 emit_result

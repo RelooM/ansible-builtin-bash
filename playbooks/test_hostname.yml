@@ -1,114 +1,92 @@
 ---
 # Test playbook for bash.hostname — sets a test hostname (current + "-test"),
-# checks idempotency, then restores the original hostname in a block/always.
-# The module is JSON-driven: we ship library/ to the target and invoke the
-# script directly with ARGS_JSON exported.
+# checks idempotency, then restores the original hostname (CLEANUP, always).
+# Uses normal `bash.hostname:` tasks (no ARGS_JSON / environment invocation).
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_hostname.yml --module-path library
 # Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
-  vars:
-    moddir: /tmp/bashmods
   tasks:
-    - name: VALIDATE — check input vars
-      ansible.builtin.assert:
-        that:
-          - moddir is defined and moddir | string | length > 0
-          - moddir is string
-          - moddir is match('^/(var/)?tmp/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
-          - "'..' not in moddir"
-        fail_msg: "moddir must be an absolute path under /tmp or /var/tmp (^/(var/)?tmp/[A-Za-z0-9._-]+ with no '..'; it is deleted at cleanup)"
-        quiet: true
-
-    - name: Ship library/ to target
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../library/"
-        dest: "{{ moddir }}/"
-        mode: "0755"
-      become: false
-
     # ---- Negative tests: bad input must be rejected before any change ----
 
     - name: NEG bash.hostname — rejects missing name
-      ansible.builtin.command: "{{ moddir }}/bash.hostname.sh"
-      environment:
-        ARGS_JSON: '{}'
+      bash.hostname:
       register: neg_name
-      changed_when: false
-      failed_when: false
+      ignore_errors: true
     - name: NEG ASSERT — missing name rejected
       ansible.builtin.assert:
         that:
-          - neg_name.rc != 0
-          - (neg_name.stdout | from_json).failed | bool
-          - "'name is required' in (neg_name.stdout | from_json).msg"
+          - neg_name is failed
+          - neg_name is not changed
+          - "'name is required' in neg_name.msg"
         fail_msg: "expected validation failure, got: {{ neg_name }}"
         quiet: true
 
     - name: NEG bash.hostname — rejects invalid hostname
-      ansible.builtin.command: "{{ moddir }}/bash.hostname.sh"
-      environment:
-        ARGS_JSON: '{"name": "bad_host_name"}'
+      bash.hostname:
+        name: bad_host_name
       register: neg_fmt
-      changed_when: false
-      failed_when: false
+      ignore_errors: true
     - name: NEG ASSERT — invalid hostname rejected
       ansible.builtin.assert:
         that:
-          - neg_fmt.rc != 0
-          - (neg_fmt.stdout | from_json).failed | bool
-          - "'name must be a valid RFC 1123 hostname' in (neg_fmt.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_fmt }}"
+          - neg_fmt is failed
+          - "'name must be a valid RFC 1123 hostname' in neg_fmt.msg"
         quiet: true
 
     - name: NEG bash.hostname — rejects bad use
-      ansible.builtin.command: "{{ moddir }}/bash.hostname.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "use": "bogus"}'
+      bash.hostname:
+        name: nonexistent-neg-test
+        use: bogus
       register: neg_use
-      changed_when: false
-      failed_when: false
+      ignore_errors: true
     - name: NEG ASSERT — bad use rejected
       ansible.builtin.assert:
         that:
-          - neg_use.rc != 0
-          - (neg_use.stdout | from_json).failed | bool
-          - "'use must be one of:' in (neg_use.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_use }}"
+          - neg_use is failed
+          - "'use must be one of:' in neg_use.msg"
+        quiet: true
+
+    - name: NEG bash.hostname — brother strategy not supported yet
+      bash.hostname:
+        name: nonexistent-neg-test
+        use: debian
+      register: neg_use2
+      ignore_errors: true
+    - name: NEG ASSERT — use=debian rejected as not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_use2 is failed
+          - neg_use2 is not changed
+          - "neg_use2.msg == 'use=debian is not supported yet (see docs/COVERAGE.md)'"
         quiet: true
 
     - name: NEG bash.hostname — rejects bad use_sudo
-      ansible.builtin.command: "{{ moddir }}/bash.hostname.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "use_sudo": "maybe"}'
+      bash.hostname:
+        name: nonexistent-neg-test
+        use_sudo: maybe
       register: neg_sudo
-      changed_when: false
-      failed_when: false
+      ignore_errors: true
     - name: NEG ASSERT — bad use_sudo rejected
       ansible.builtin.assert:
         that:
-          - neg_sudo.rc != 0
-          - (neg_sudo.stdout | from_json).failed | bool
-          - "'use_sudo must be one of:' in (neg_sudo.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
+          - neg_sudo is failed
+          - "'use_sudo must be one of:' in neg_sudo.msg"
         quiet: true
 
     - name: NEG bash.hostname — rejects unknown parameter
-      ansible.builtin.command: "{{ moddir }}/bash.hostname.sh bogus_param=1"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test"}'
+      bash.hostname:
+        name: nonexistent-neg-test
+        bogus_param: 1
       register: neg_unknown
-      changed_when: false
-      failed_when: false
+      ignore_errors: true
     - name: NEG ASSERT — unknown parameter rejected
       ansible.builtin.assert:
         that:
-          - neg_unknown.rc != 0
-          - (neg_unknown.stdout | from_json).failed | bool
-          - "'Unsupported parameter(s): bogus_param' in (neg_unknown.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+          - neg_unknown is failed
+          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
         quiet: true
 
     - name: Capture current hostname
@@ -132,33 +110,35 @@
         fail_msg: "current hostname '{{ hn_orig }}' is not RFC 1123 valid, so bash.hostname could not restore it; refusing to rename the host"
         quiet: true
 
+    - name: bash.hostname — check mode reports a change but does not rename
+      bash.hostname:
+        name: "{{ hn_test }}"
+      check_mode: true
+      register: hn_chk
+    - name: ASSERT — check mode changed nothing
+      ansible.builtin.command: hostname
+      register: hn_after_chk
+      changed_when: false
+      failed_when: hn_after_chk.stdout | trim != hn_orig or hn_chk is not changed
+
     - name: bash.hostname — set test hostname (run1, expect changed)
-      ansible.builtin.command: /tmp/bashmods/bash.hostname.sh
-      environment:
-        ARGS_JSON: '{"name": "{{ hn_test }}", "use_sudo": "auto"}'
+      bash.hostname:
+        name: "{{ hn_test }}"
       register: hn_r1
 
     - name: bash.hostname — set test hostname (idempotent)
-      ansible.builtin.command: /tmp/bashmods/bash.hostname.sh
-      environment:
-        ARGS_JSON: '{"name": "{{ hn_test }}", "use_sudo": "auto"}'
+      bash.hostname:
+        name: "{{ hn_test }}"
       register: hn_r2
 
     - name: ASSERT — set changed first, idempotent after
       ansible.builtin.assert:
         that:
-          - hn_r1.rc == 0 and (hn_r1.stdout | from_json).changed | bool
-          - hn_r2.rc == 0 and not ((hn_r2.stdout | from_json).changed | bool)
+          - hn_r1 is changed and hn_r1 is success
+          - hn_r2 is not changed and hn_r2 is success
         fail_msg: "bash.hostname test failed"
 
     - name: CLEANUP — restore original hostname (always)
-      ansible.builtin.command: /tmp/bashmods/bash.hostname.sh
-      environment:
-        ARGS_JSON: '{"name": "{{ hn_orig }}", "use_sudo": "auto"}'
-      failed_when: false
-
-    - name: CLEANUP — remove shipped module dir (always)
-      ansible.builtin.file:
-        path: "{{ moddir }}"
-        state: absent
+      bash.hostname:
+        name: "{{ hn_orig }}"
       failed_when: false

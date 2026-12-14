@@ -1,8 +1,9 @@
 ---
-# Test playbook for bash.dpkg — installs a local .deb (downloaded to a temp
-# file, never committed), checks idempotency via state=present, then removes
-# the package in a block/always. The package is a small, universally available
-# one (e.g. `hello`) fetched from the distro's own pool; no module network call.
+# Test playbook for bash.dpkg (parity with ansible.builtin.dpkg_selections):
+# hold / unhold (selection=install) / idempotency / unknown package on a
+# harmless, always-installed package, then restores the ORIGINAL selection in
+# block/always. No .deb handling (use bash.apt `deb:`), no package is installed
+# or removed.
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_dpkg.yml --module-path library --limit debian
@@ -10,19 +11,15 @@
 - hosts: debian
   gather_facts: true
   vars:
-    deb_url: "http://archive.ubuntu.com/ubuntu/pool/main/h/hello/hello_2.10-2ubuntu4_amd64.deb"
-    deb_name: hello
+    test_pkg: bash
   tasks:
     - name: VALIDATE — check input vars
       ansible.builtin.assert:
         that:
-          - deb_url is defined and deb_url | string | length > 0
-          - deb_url is string
-          - deb_url is match('^https?://[A-Za-z0-9._~:/?#@!*,%+=&-]+$')
-          - deb_name is defined and deb_name | string | length > 0
-          - deb_name is string
-          - deb_name is match('^[A-Za-z0-9][A-Za-z0-9.+_-]*$')
-        fail_msg: "deb_url must be an http(s):// URL without spaces, quotes, backslashes or ;|$` characters, and deb_name a package name matching ^[A-Za-z0-9][A-Za-z0-9.+_-]*$"
+          - test_pkg is defined and test_pkg | string | length > 0
+          - test_pkg is string
+          - test_pkg is match('^[A-Za-z0-9][A-Za-z0-9.+_-]*$')
+        fail_msg: "test_pkg must be an installed package name matching ^[A-Za-z0-9][A-Za-z0-9.+_-]*$"
         quiet: true
 
     # ---- Negative tests: bad input must be rejected before any change ----
@@ -40,139 +37,160 @@
           - "'selection must be one of:' in neg_0.msg"
         fail_msg: "expected validation failure, got: {{ neg_0 }}"
         quiet: true
-    - name: NEG bash.dpkg — rejects bad state
-      bash.dpkg:
-        name: nonexistent-neg-test
-        selection: hold
-        state: bogus
-      register: neg_1
-      ignore_errors: true
-    - name: NEG ASSERT — bad state rejected
-      ansible.builtin.assert:
-        that:
-          - neg_1 is failed
-          - neg_1 is not changed
-          - "'state must be one of:' in neg_1.msg"
-        fail_msg: "expected validation failure, got: {{ neg_1 }}"
-        quiet: true
     - name: NEG bash.dpkg — rejects missing name
       bash.dpkg:
         selection: hold
-      register: neg_2
+      register: neg_1
       ignore_errors: true
     - name: NEG ASSERT — missing name rejected
       ansible.builtin.assert:
         that:
+          - neg_1 is failed
+          - neg_1 is not changed
+          - "'name is required' in neg_1.msg"
+        fail_msg: "expected validation failure, got: {{ neg_1 }}"
+        quiet: true
+    - name: NEG bash.dpkg — rejects missing selection
+      bash.dpkg:
+        name: nonexistent-neg-test
+      register: neg_2
+      ignore_errors: true
+    - name: NEG ASSERT — missing selection rejected
+      ansible.builtin.assert:
+        that:
           - neg_2 is failed
           - neg_2 is not changed
-          - "'name is required' in neg_2.msg"
+          - "'selection is required' in neg_2.msg"
         fail_msg: "expected validation failure, got: {{ neg_2 }}"
-        quiet: true
-    - name: NEG bash.dpkg — rejects deb together with selection
-      bash.dpkg:
-        selection: hold
-        deb: /tmp/nonexistent-neg-test.deb
-      register: neg_3
-      ignore_errors: true
-    - name: NEG ASSERT — deb together with selection rejected
-      ansible.builtin.assert:
-        that:
-          - neg_3 is failed
-          - neg_3 is not changed
-          - "'deb and selection are mutually exclusive' in neg_3.msg"
-        fail_msg: "expected validation failure, got: {{ neg_3 }}"
-        quiet: true
-    - name: NEG bash.dpkg — rejects bad force option
-      bash.dpkg:
-        deb: /tmp/nonexistent-neg-test.deb
-        force: force-bogus
-      register: neg_4
-      ignore_errors: true
-    - name: NEG ASSERT — bad force option rejected
-      ansible.builtin.assert:
-        that:
-          - neg_4 is failed
-          - neg_4 is not changed
-          - "'force must be one of:' in neg_4.msg"
-        fail_msg: "expected validation failure, got: {{ neg_4 }}"
         quiet: true
     - name: NEG bash.dpkg — rejects bad use_sudo
       bash.dpkg:
         name: nonexistent-neg-test
         selection: hold
         use_sudo: maybe
-      register: neg_5
+      register: neg_3
       ignore_errors: true
     - name: NEG ASSERT — bad use_sudo rejected
       ansible.builtin.assert:
         that:
-          - neg_5 is failed
-          - neg_5 is not changed
-          - "'use_sudo must be one of:' in neg_5.msg"
-        fail_msg: "expected validation failure, got: {{ neg_5 }}"
+          - neg_3 is failed
+          - neg_3 is not changed
+          - "'use_sudo must be one of:' in neg_3.msg"
+        fail_msg: "expected validation failure, got: {{ neg_3 }}"
         quiet: true
-    - name: NEG bash.dpkg — rejects relative deb path
+    - name: NEG bash.dpkg — the removed .deb scope (deb/state/force) is an unsupported parameter
       bash.dpkg:
-        deb: relative.deb
-      register: neg_6
+        name: nonexistent-neg-test
+        selection: hold
+        deb: /tmp/x.deb
+      register: neg_4
       ignore_errors: true
-    - name: NEG ASSERT — relative deb path rejected
+    - name: NEG ASSERT — deb parameter rejected (use bash.apt deb:)
       ansible.builtin.assert:
         that:
-          - neg_6 is failed
-          - neg_6 is not changed
-          - "'deb must be an absolute path' in neg_6.msg"
-        fail_msg: "expected validation failure, got: {{ neg_6 }}"
+          - neg_4 is failed
+          - neg_4 is not changed
+          - "'Unsupported parameter(s): deb' in neg_4.msg"
+        fail_msg: "expected validation failure, got: {{ neg_4 }}"
         quiet: true
     - name: NEG bash.dpkg — rejects unknown parameter
       bash.dpkg:
         name: nonexistent-neg-test
         selection: hold
         bogus_param: 1
-      register: neg_7
+      register: neg_5
       ignore_errors: true
     - name: NEG ASSERT — unknown parameter rejected
       ansible.builtin.assert:
         that:
-          - neg_7 is failed
-          - neg_7 is not changed
-          - "'Unsupported parameter(s): bogus_param' in neg_7.msg"
-        fail_msg: "expected validation failure, got: {{ neg_7 }}"
+          - neg_5 is failed
+          - neg_5 is not changed
+          - "'Unsupported parameter(s): bogus_param' in neg_5.msg"
+        fail_msg: "expected validation failure, got: {{ neg_5 }}"
         quiet: true
-
-    - name: Download a sample .deb to /tmp (via get_url module)
-      bash.get_url:
-        url: "{{ deb_url }}"
-        dest: "/tmp/{{ deb_name }}.deb"
-        mode: "0644"
-      register: deb_dl
-      ignore_errors: true   # mirror may differ across distros; graceful skip
-
-    - name: bash.dpkg — install downloaded .deb (run1, expect changed)
+    - name: bash.dpkg — an unknown package fails clearly (was a silent crash)
       bash.dpkg:
-        deb: "/tmp/{{ deb_name }}.deb"
-        state: present
-      register: dpkg_r1
-      when: deb_dl is success
-
-    - name: bash.dpkg — install again (idempotent)
-      bash.dpkg:
-        deb: "/tmp/{{ deb_name }}.deb"
-        state: present
-      register: dpkg_r2
-      when: deb_dl is success
-
-    - name: ASSERT — install changed first, idempotent after
+        name: bashmods-no-such-package
+        selection: hold
+      register: neg_6
+      ignore_errors: true
+    - name: NEG ASSERT — unknown package reported
       ansible.builtin.assert:
         that:
-          - dpkg_r1 is changed and dpkg_r1 is success
-          - dpkg_r2 is not changed and dpkg_r2 is success
-        fail_msg: "bash.dpkg test failed"
-      when: deb_dl is success
+          - neg_6 is failed
+          - neg_6 is not changed
+          - "'not known to dpkg' in neg_6.msg"
+        fail_msg: "expected 'not known to dpkg' failure, got: {{ neg_6 }}"
+        quiet: true
 
-    - name: CLEANUP — remove the installed package via its .deb (always)
-      bash.dpkg:
-        deb: "/tmp/{{ deb_name }}.deb"
-        state: absent
-      when: deb_dl is success
-      failed_when: false
+    - name: Record the ORIGINAL selection of {{ test_pkg }}
+      ansible.builtin.command: dpkg --get-selections {{ test_pkg }}
+      register: orig_sel
+      changed_when: false
+
+    - name: Fail early when the original selection is unusable
+      ansible.builtin.assert:
+        that:
+          - (orig_sel.stdout.split() | last) in ['install', 'hold', 'deinstall', 'purge']
+        quiet: true
+
+    - block:
+        - name: bash.dpkg — hold {{ test_pkg }} (expect changed unless already held)
+          bash.dpkg:
+            name: "{{ test_pkg }}"
+            selection: hold
+          register: dpkg_hold
+
+        - name: bash.dpkg — hold again (idempotent)
+          bash.dpkg:
+            name: "{{ test_pkg }}"
+            selection: hold
+          register: dpkg_hold2
+
+        - name: Read the selection while held
+          ansible.builtin.command: dpkg --get-selections {{ test_pkg }}
+          register: held_sel
+          changed_when: false
+
+        - name: bash.dpkg — unhold ({{ test_pkg }} selection=install, expect changed)
+          bash.dpkg:
+            name: "{{ test_pkg }}"
+            selection: install
+          register: dpkg_unhold
+
+        - name: bash.dpkg — unhold again (idempotent)
+          bash.dpkg:
+            name: "{{ test_pkg }}"
+            selection: install
+          register: dpkg_unhold2
+
+        - name: bash.dpkg — hold in check mode changes nothing
+          bash.dpkg:
+            name: "{{ test_pkg }}"
+            selection: hold
+          check_mode: true
+          register: dpkg_check
+
+        - name: Read the selection after check mode
+          ansible.builtin.command: dpkg --get-selections {{ test_pkg }}
+          register: after_check_sel
+          changed_when: false
+
+        - name: ASSERT — hold/unhold behave and are idempotent
+          ansible.builtin.assert:
+            that:
+              - dpkg_hold is success
+              - dpkg_hold2 is success and dpkg_hold2 is not changed
+              - held_sel.stdout.split() | last == 'hold'
+              - dpkg_unhold is changed and dpkg_unhold is success
+              - dpkg_unhold2 is success and dpkg_unhold2 is not changed
+              - dpkg_check is changed
+              - after_check_sel.stdout.split() | last == 'install'
+            fail_msg: "bash.dpkg test failed — see registered results above"
+
+      always:
+        - name: CLEANUP — restore the original selection of {{ test_pkg }} (always)
+          bash.dpkg:
+            name: "{{ test_pkg }}"
+            selection: "{{ orig_sel.stdout.split() | last }}"
+          failed_when: false

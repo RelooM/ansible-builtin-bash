@@ -109,182 +109,85 @@ fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.lineinfile
-# description: Ensure a line is present/absent in a file — pure-Bash replacement
+# description: Ensure a line is present/absent in a file - pure-Bash replacement
 #   for ansible.builtin.lineinfile. Calls sudo -n internally when running as
 #   non-root (no Ansible become needed).
-# options:
-#   path:
-#     description: The file to modify.
-#     required: true
-#     type: str
-#   line:
-#     description: The line to insert/ensure present.
-#     required: false
-#     type: str
-#   regex:
-#     description: Regex to match existing lines (instead of matching the line literally).
-#     required: false
-#     type: str
-#   state:
-#     description: Whether the line should be present or absent.
-#     required: false
-#     type: str
-#     default: "present"
-#     choices: [present, absent]
-#   create:
-#     description: Create the file if it does not exist.
-#     required: false
-#     type: bool
-#     default: false
-#   use_sudo:
-#     description: Sudo policy — auto (sudo -n when non-root), true (force), false (never).
-#     required: false
-#     type: str
-#     default: "auto"
-#
-# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.args.
+# options (see docs/bash.lineinfile.md):
+#   path (aliases dest, destfile, name), line (alias value), regexp (alias regex),
+#   search_string, state, create, firstmatch, use_sudo
+# Matching: `line` is compared as a fixed string (whole line); `regexp` is a
+# POSIX ERE evaluated by awk; `search_string` is a fixed substring. No sed.
+# Writes: new content is built in a user temp file, then copied into a temp
+# file next to the target (same mode/owner) and renamed over it (atomic).
+# Output (stdout): single JSON object {changed, failed, msg, ..., invocation.module_args}.
 set -uo pipefail
 
-MODULE_NAME="bash.lineinfile"
-CHANGED=false
-FAILED=false
-MSG=""
-RC=0
-PATH_=""
-LINE=""
-REGEX=""
-STATE="present"
-CREATE=false
-USE_SUDO="auto"
-SUDO_PREFIX=""
+PATH_="" LINE="" REGEXP="" SEARCH="" STATE="present" CREATE=false FIRSTMATCH=false USE_SUDO="auto"
+HAVE_LINE=false HAVE_RE=false HAVE_SEARCH=false
+CHANGED=false FAILED=false MSG="" FOUND="" S=""
+NS_OPTS=" attributes backrefs backup encoding group insertafter insertbefore mode owner selevel serole setype seuser unsafe_writes validate "
 
-# ---- Helpers ----
-jq_safe() {
+_jstr() {
   local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
-
-command_exists() { command -v "$1" >/dev/null 2>&1; }
-
-detect_sudo() {
-  SUDO_PREFIX=""
-  case "$USE_SUDO" in
-    false) SUDO_PREFIX="" ;;
-    true)  SUDO_PREFIX="sudo" ;;
-    auto|*)
-      if [ "$(id -u)" -ne 0 ]; then
-        if command_exists sudo; then
-          if sudo -n true >/dev/null 2>&1; then SUDO_PREFIX="sudo -n"; else SUDO_PREFIX="sudo"; fi
-        else
-          FAILED=true; MSG="Running as non-root but sudo is unavailable. Install sudo or set use_sudo=false."; emit_result
-        fi
-      fi ;;
-  esac
-}
-
-run_cmd() {  # captures stdout/stderr+rc into RUN_STDOUT/RUN_RC
-  # Check mode: every run_cmd call changes the system, so skip it.
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then RUN_STDOUT=""; RUN_RC=0; return 0; fi
-  RUN_STDOUT="$("$@" 2>&1)"; RUN_RC=$?
-}
-
+_jopt() { if [ "$1" = true ]; then _jstr "$2"; else printf 'null'; fi; }
 emit_result() {
-  local out
-  out="{"
-  out+="\"changed\": $CHANGED,"
-  out+="\"failed\": $FAILED,"
-  out+="\"msg\": $(jq_safe "$MSG")"
-  out+=",\"rc\": $RC"
-  out+=",\"invocation\": {\"args\": {"
-  out+="\"path\": $(jq_safe "$PATH_")"
-  out+=",\"line\": $(jq_safe "$LINE")"
-  out+=",\"regex\": $(jq_safe "$REGEX")"
-  out+=",\"state\": $(jq_safe "$STATE")"
-  out+=",\"create\": $(jq_safe "$CREATE")"
-  out+=",\"use_sudo\": $(jq_safe "$USE_SUDO")"
-  out+="}}"
-  out+="}"
+  local out="{\"changed\": $CHANGED, \"failed\": $FAILED, \"msg\": $(_jstr "$MSG")"
+  [ -z "$FOUND" ] || out+=", \"found\": $FOUND"
+  out+=", \"invocation\": {\"module_args\": {\"path\": $(_jstr "$PATH_")"
+  out+=", \"line\": $(_jopt "$HAVE_LINE" "$LINE"), \"regexp\": $(_jopt "$HAVE_RE" "$REGEXP")"
+  out+=", \"search_string\": $(_jopt "$HAVE_SEARCH" "$SEARCH"), \"state\": $(_jstr "$STATE")"
+  out+=", \"create\": $CREATE, \"firstmatch\": $FIRSTMATCH, \"use_sudo\": $(_jstr "$USE_SUDO")}}}"
   printf '%s\n' "$out"
   [ "$FAILED" = true ] && exit 1
   exit 0
 }
-
-# ---- Parse arguments ----
-# Dual contract: prefer positional key=value ($@); if ARGS_JSON env is set and
-# no positional args were given, parse the JSON object as key=value pairs.
-if [ "$#" -eq 0 ] && [ -n "${ARGS_JSON:-}" ]; then
-  if command_exists jq; then
-    while IFS== read -r k v; do
-      [ -n "$k" ] || continue
-      set -- "$@" "$k=$v"
-    done < <(printf '%s' "$ARGS_JSON" | jq -r 'to_entries[] | "\(.key)=\(.value)"' 2>/dev/null)
-  else
-    for kv in $(printf '%s' "$ARGS_JSON" | grep -o '"[a-zA-Z_]*"[[:space:]]*:[[:space:]]*"[^"]*"' | sed -E 's/"([a-zA-Z_]*)"[[:space:]]*:[[:space:]]*"([^"]*)"/\1=\2/'); do
-      set -- "$@" "$kv"
-    done
-  fi
-fi
-
-for arg in "$@"; do
-  case "$arg" in
-    *=*) key="${arg%%=*}"; val="${arg#*=}" ;;
-    *) continue ;;
-  esac
-  case "$key" in
-    path) PATH_="$val" ;;
-    line) LINE="$val" ;;
-    regex) REGEX="$val" ;;
-    state) STATE="$val" ;;
-    create) CREATE="$val" ;;
-    use_sudo) USE_SUDO="$val" ;;
-  esac
-done
-
-# ---- Validate input (before any host access) ----
+_fail() { FAILED=true; CHANGED=false; MSG="$1"; emit_result; }
 _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
-_fail() { FAILED=true; MSG="$1"; emit_result; }
-_nl=$'\n'
 
-_unknown=""
-for _a in "$@"; do
-  case "${_a%%=*}" in
-    path|line|regex|state|create|use_sudo) ;;
-    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+# ---- Parse + validate (before any host access) ----
+_unknown="" _ns="" _bad_create="" _bad_first=""
+for arg in "$@"; do
+  case "$arg" in *=*) key="${arg%%=*}"; val="${arg#*=}" ;; *) continue ;; esac
+  case "$key" in
+    path|dest|destfile|name) PATH_="$val" ;;
+    line|value) LINE="$val"; HAVE_LINE=true ;;
+    regexp|regex) REGEXP="$val"; HAVE_RE=true ;;
+    search_string) SEARCH="$val"; HAVE_SEARCH=true ;;
+    state) STATE="$val" ;;
+    create) CREATE="$(_norm_bool "$val")"; [ "$CREATE" != INVALID ] || { _bad_create="$val"; CREATE=false; } ;;
+    firstmatch) FIRSTMATCH="$(_norm_bool "$val")"; [ "$FIRSTMATCH" != INVALID ] || { _bad_first="$val"; FIRSTMATCH=false; } ;;
+    use_sudo) USE_SUDO="$val" ;;
+    attr) [ -n "$_ns" ] || _ns=attributes ;;
+    *) if [[ "$NS_OPTS" == *" $key "* ]]; then [ -n "$_ns" ] || _ns="$key"
+       else _unknown+="${_unknown:+, }$key"; fi ;;
   esac
 done
 [ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+[ -z "$_ns" ] || _fail "$_ns is not supported yet (see docs/COVERAGE.md)"
+[ -z "$_bad_create" ] || _fail "create must be a boolean (true/false/yes/no); got '$_bad_create'"
+[ -z "$_bad_first" ] || _fail "firstmatch must be a boolean (true/false/yes/no); got '$_bad_first'"
 
+_nl=$'\n'
 [ -n "$PATH_" ] || _fail "path is required"
 [[ "$PATH_" == /* ]] || _fail "path must be an absolute path; got '$PATH_'"
 [[ "$PATH_" != *"$_nl"* ]] || _fail "path must be a single line without newlines"
-
-case "$STATE" in
-  present|absent) ;;
-  "") STATE="present" ;;
-  *) _fail "state must be one of: present, absent; got '$STATE'" ;;
-esac
-
-if [ -n "$CREATE" ]; then
-  _n="$(_norm_bool "$CREATE")"
-  [ "$_n" != INVALID ] || _fail "create must be a boolean (true/false/yes/no); got '$CREATE'"
-  CREATE="$_n"
-else
-  CREATE=false
-fi
-
+case "$STATE" in present|absent) ;; *) _fail "state must be one of: present, absent; got '$STATE'" ;; esac
 [[ "$LINE" != *"$_nl"* ]] || _fail "line must be a single line without newlines"
-[[ "$REGEX" != *"$_nl"* ]] || _fail "regex must be a single line without newlines"
-
-if [ "$STATE" = present ] && [ -z "$LINE" ]; then
-  _fail "line is required when state=present"
+[[ "$REGEXP" != *"$_nl"* ]] || _fail "regexp must be a single line without newlines"
+[[ "$SEARCH" != *"$_nl"* ]] || _fail "search_string must be a single line without newlines"
+if [ "$HAVE_RE" = true ] && [ "$HAVE_SEARCH" = true ]; then
+  _fail "parameters are mutually exclusive: regexp|search_string"
 fi
-if [ "$STATE" = absent ] && [ -z "$LINE" ] && [ -z "$REGEX" ]; then
-  _fail "one of line, regex is required when state=absent"
+if [ "$STATE" = present ] && [ "$HAVE_LINE" = false ]; then
+  _fail "line is required with state=present"
 fi
-
+if [ "$STATE" = absent ] && [ "$HAVE_LINE$HAVE_RE$HAVE_SEARCH" = falsefalsefalse ]; then
+  _fail "one of line, search_string, or regexp is required with state=absent"
+fi
 case "${USE_SUDO,,}" in
   auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
   yes) USE_SUDO=true ;;
@@ -292,53 +195,101 @@ case "${USE_SUDO,,}" in
   *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$USE_SUDO'" ;;
 esac
 
-detect_sudo
+# ---- Sudo: always non-interactive ----
+case "$USE_SUDO" in
+  true) S="sudo -n" ;;
+  auto) if [ "$(id -u)" -ne 0 ]; then
+          command -v sudo >/dev/null 2>&1 || _fail "Running as non-root but sudo is unavailable. Install sudo or set use_sudo=false."
+          S="sudo -n"
+        fi ;;
+esac
 
-if [ ! -f "$PATH_" ]; then
-  if [ "$CREATE" = "true" ]; then
-    run_cmd $SUDO_PREFIX bash -c ": > $(printf '%q' "$PATH_")"
-    [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="Failed to create $PATH_: $RUN_STDOUT"; emit_result; }
-  else
-    FAILED=true; MSG="Destination $PATH_ does not exist and create=false"; emit_result
-  fi
-fi
+# Read-only probes run without sudo when the user can see the path.
+# sudo test is used only when the parent directory is not searchable by the user.
+_visible() { [ -x "$(dirname -- "$1")" ]; }
+_exists() { if _visible "$1"; then [ -e "$1" ]; else [ -n "$S" ] && $S test -e "$1" 2>/dev/null; fi; }
+_isdir() { if _visible "$1"; then [ -d "$1" ]; else [ -n "$S" ] && $S test -d "$1" 2>/dev/null; fi; }
 
-# Match pattern: explicit regex wins for deletion, else literal line.
-# When a regex is given, "already present" is judged on the literal LINE
-# (regex matches any equivalent line); deletion still targets the regex.
-if [ -n "$REGEX" ]; then
-  MATCH_RE="$REGEX"
-  PRESENT_RE="^$(printf '%s' "$LINE" | sed 's/[][\.^*$/]/\\&/g')\$"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/bash.lineinfile.XXXXXX")" || _fail "cannot create a temp directory"
+trap 'rm -rf "$WORK"' EXIT
+SRC="$WORK/src" NEW="$WORK/new"
+
+_isdir "$PATH_" && _fail "Path $PATH_ is a directory !"
+EXISTS=false; _exists "$PATH_" && EXISTS=true
+
+if [ "$EXISTS" = false ]; then
+  if [ "$STATE" = absent ]; then CHANGED=false; MSG="file not present"; emit_result; fi
+  [ "$CREATE" = true ] || _fail "Destination $PATH_ does not exist !"
+  : > "$SRC"
+elif [ -r "$PATH_" ]; then
+  cat -- "$PATH_" > "$SRC" || _fail "cannot read $PATH_"
 else
-  MATCH_RE="^$(printf '%s' "$LINE" | sed 's/[][\.^*$/]/\\&/g')\$"
-  PRESENT_RE="$MATCH_RE"
+  [ -n "$S" ] || _fail "cannot read $PATH_ (permission denied)"
+  $S cat -- "$PATH_" > "$SRC" 2>"$WORK/err" || _fail "cannot read $PATH_: $(cat "$WORK/err")"
 fi
 
-EXISTING="$($SUDO_PREFIX grep -cE "$PRESENT_RE" "$PATH_" 2>/dev/null || true)"
-EXISTING="${EXISTING:-0}"
+# ---- Compute new content (awk; values passed via ENVIRON, never as code) ----
+# stdout of awk: "<changed 0/1> <found> <kind: r=replaced a=added n=none>"
+export LI_LINE="$LINE" LI_RE="$REGEXP" LI_SS="$SEARCH"
+export LI_HRE="$HAVE_RE" LI_HSS="$HAVE_SEARCH" LI_FIRST="$FIRSTMATCH" LI_STATE="$STATE" LI_OUT="$NEW"
+RES="$(awk '
+function strip(s) { sub(/\r$/, "", s); return s }
+function hit(s) {
+  if (ENVIRON["LI_HRE"] == "true") return (s ~ re)
+  if (ENVIRON["LI_HSS"] == "true") return (index(s, ss) > 0)
+  return 0
+}
+BEGIN { re = ENVIRON["LI_RE"]; ss = ENVIRON["LI_SS"]; line = ENVIRON["LI_LINE"]
+        out = ENVIRON["LI_OUT"]; absent = (ENVIRON["LI_STATE"] == "absent")
+        first = (ENVIRON["LI_FIRST"] == "true"); m = 0; ex = 0; found = 0; ch = 0; printf "" > out }
+NR == FNR {                      # pass 1: locate matches
+  if (hit($0) && !(first && m)) m = FNR
+  if ((strip($0) "") == (line "")) ex = FNR
+  next
+}
+FNR == 1 { if (m) idx = m; else if (ex) idx = -1; else idx = 0 }
+{                                # pass 2: write
+  if (absent) {
+    if (ENVIRON["LI_HRE"] == "true" || ENVIRON["LI_HSS"] == "true") del = hit($0)
+    else del = ((strip($0) "") == (line ""))
+    if (del) { found++; next }
+    print > out; next
+  }
+  if (FNR == idx && ($0 "") != (line "")) { print line > out; ch = 1; kind = "r"; next }
+  print > out
+}
+END {
+  if (absent) { print (found ? 1 : 0), found, "n"; exit }
+  if (NR == 0) idx = 0           # empty file: pass 2 never ran
+  if (idx == 0) { print line > out; ch = 1; kind = "a" }
+  print ch, 0, (kind == "" ? "n" : kind)
+}' "$SRC" "$SRC")" || _fail "awk failed to process $PATH_ (invalid regexp?)"
+read -r _ch FOUND _kind <<<"$RES"
+[ "$STATE" = absent ] || FOUND=""
 
-if [ "$STATE" = "present" ]; then
-  if [ "${EXISTING:-0}" -eq 0 ]; then
-    if [ -n "$REGEX" ]; then
-      run_cmd $SUDO_PREFIX sed -i -E "/$MATCH_RE/d" "$PATH_"
-      [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="Failed to replace line in $PATH_: $RUN_STDOUT"; emit_result; }
-    fi
-    run_cmd $SUDO_PREFIX bash -c "printf '%s\n' $(printf '%q' "$LINE") >> $(printf '%q' "$PATH_")"
-    [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="Failed to append line to $PATH_: $RUN_STDOUT"; emit_result; }
-    CHANGED=true
-  fi
-elif [ "$STATE" = "absent" ]; then
-  if [ "${EXISTING:-0}" -gt 0 ]; then
-    run_cmd $SUDO_PREFIX sed -i -E "/$MATCH_RE/d" "$PATH_"
-    [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="Failed to remove line from $PATH_: $RUN_STDOUT"; emit_result; }
-    CHANGED=true
-  fi
+if [ "$_ch" != 1 ]; then
+  CHANGED=false
+  MSG=""
+  emit_result
 fi
+CHANGED=true
+case "$_kind" in r) MSG="line replaced" ;; a) MSG="line added" ;; *) MSG="$FOUND line(s) removed" ;; esac
 
-if [ "$CHANGED" = false ]; then
-  MSG="Line already in desired state in $PATH_"
+[ "${ANSIBLE_CHECK_MODE:-false}" = true ] && emit_result
+
+# ---- Write: temp file in the target directory, same mode/owner, atomic rename ----
+REAL="$(readlink -f -- "$PATH_" 2>/dev/null || printf '%s' "$PATH_")"
+DIR="$(dirname -- "$REAL")" BASE="$(basename -- "$REAL")"
+if [ "$EXISTS" = false ] && ! _isdir "$DIR"; then
+  $S mkdir -p -- "$DIR" 2>"$WORK/err" || _fail "Error creating $DIR ($(cat "$WORK/err"))"
+fi
+T="$($S mktemp "$DIR/.$BASE.XXXXXX" 2>"$WORK/err")" || _fail "cannot create temp file in $DIR: $(cat "$WORK/err")"
+_wfail() { $S rm -f -- "$T" 2>/dev/null; _fail "Failed to write $PATH_: $1"; }
+if [ "$EXISTS" = true ]; then
+  $S cp -p -- "$REAL" "$T" 2>"$WORK/err" || _wfail "$(cat "$WORK/err")"
 else
-  MSG="Line state updated in $PATH_"
+  $S chmod "$(printf '%04o' $((0666 & ~$(umask))))" -- "$T" 2>"$WORK/err" || _wfail "$(cat "$WORK/err")"
 fi
-
+$S tee -- "$T" < "$NEW" > /dev/null 2>"$WORK/err" || _wfail "$(cat "$WORK/err")"
+$S mv -f -- "$T" "$REAL" 2>"$WORK/err" || _wfail "$(cat "$WORK/err")"
 emit_result

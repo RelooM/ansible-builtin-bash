@@ -125,19 +125,18 @@
         fail_msg: "expected validation failure, got: {{ neg_6 }}"
         quiet: true
 
-    - name: NEG bash.user — rejects inverted uid_range
+    - name: NEG bash.user — brother option not supported yet
       bash.user:
         name: nonexistent-neg-test
-        uid_range: '999-100'
+        update_password: on_create
       register: neg_7
       ignore_errors: true
-    - name: NEG ASSERT — inverted uid_range rejected
+    - name: NEG ASSERT — update_password rejected as not supported yet
       ansible.builtin.assert:
         that:
           - neg_7 is failed
           - neg_7 is not changed
-          - "'uid_range must be N-M with min <= max' in neg_7.msg"
-        fail_msg: "expected validation failure, got: {{ neg_7 }}"
+          - "neg_7.msg == 'update_password is not supported yet (see docs/COVERAGE.md)'"
         quiet: true
 
     - name: NEG bash.user — rejects relative home
@@ -223,12 +222,43 @@
         password: "{{ test_pwhash }}"
       register: usr_pw
 
+    - name: bash.user — same password again (idempotent, hash compared)
+      bash.user:
+        name: "{{ test_user }}"
+        password: "{{ test_pwhash }}"
+      register: usr_pw2
+
+    - name: bash.user — add supplementary group (expect changed)
+      bash.user:
+        name: "{{ test_user }}"
+        groups: users
+        append: true
+      register: usr_g1
+
+    - name: bash.user — same groups again (idempotent)
+      bash.user:
+        name: "{{ test_user }}"
+        groups: users
+        append: true
+      register: usr_g2
+
+    - name: bash.user — exact group set again (idempotent, no append)
+      bash.user:
+        name: "{{ test_user }}"
+        groups: users
+      register: usr_g3
+
     - name: ASSERT — created changed, idempotent after, password set changed
       ansible.builtin.assert:
         that:
           - usr_r1 is changed and usr_r1 is success
           - usr_r2 is not changed and usr_r2 is success
           - usr_pw is changed and usr_pw is success
+          - usr_pw2 is not changed and usr_pw2 is success
+          - "test_pwhash not in (usr_pw | to_json)"
+          - usr_g1 is changed and usr_g1 is success
+          - usr_g2 is not changed and usr_g2 is success
+          - usr_g3 is not changed and usr_g3 is success
         fail_msg: "bash.user test failed"
 
     - name: CLEANUP — remove user + home (always)

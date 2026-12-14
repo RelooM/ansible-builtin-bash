@@ -1,168 +1,121 @@
-# bash.dnf.sh — Bash DNF Module (callable as `bash.dnf:`)
+# bash.dnf
 
-## Overview
+Pure Bash replacement for `ansible.builtin.dnf` (RHEL family: Fedora, RHEL, Alma, Rocky, CentOS). Callable as `bash.dnf:`. Privilege escalation is internal (`sudo -n`), no `become` needed. Queries (`rpm -q`, `list`, `group list`, `check-update`) run without sudo; only the transaction goes through sudo.
 
-A pure Bash replacement for `ansible.builtin.dnf` — callable as **`bash.dnf:`** in Ansible playbooks. Designed for environments with fine-grained sudo policies. Mirrors the full parameter surface of the original Python module.
+Unsupported options are rejected with `<option> is not supported yet (see docs/COVERAGE.md)` (failed=true, exit 1) instead of being ignored.
 
-## Usage
+## Examples
 
 ```yaml
-- hosts: all
-  tasks:
-    - name: Install package
-      bash.dnf:
-        name: httpd
-        state: present
+- bash.dnf:
+    name: [htop, jq]
+    state: present
+
+- bash.dnf:
+    name: htop
+    state: latest              # installs when missing, upgrades when an update exists
+
+- bash.dnf:
+    name: "@Development Tools"  # group; installed state is checked first
+    state: present
+
+- bash.dnf:
+    name: "*"
+    state: latest
+    security: true
+
+- bash.dnf:
+    list: updates              # returns the list in `results`, never changes anything
+
+- bash.dnf:
+    autoremove: true           # changed only when packages were actually removed
 ```
 
-### Core
-| Parameter | Type | Default | Description |
+## Parameters
+
+| Option | Type | Default (brother) | Status |
 |---|---|---|---|
-| `name` / `pkg` | list/str | — | Package name(s), version spec (`name-1.0`), URL, or local RPM path. `@group` for groups. |
-| `state` | str | `present` | `present` / `absent` / `latest` / `installed` / `removed` |
+| `name` (alias `pkg`) | list | `[]` | ✅ names, `name-version`, `"pkg >= 1.0"`, globs, `@group`; `.rpm` paths/URLs are always passed to the package manager |
+| `state` | str | present | ✅ `present`/`installed`, `absent`/`removed`, `latest` |
+| `list` | str | - | ⚠ returns the output lines of `list <arg>` as strings in `results` (brother returns dicts) |
+| `update_cache` (alias `expire-cache`) | bool | `false` | ✅ `makecache`; a failure now fails the task; never `changed` |
+| `update_only` | bool | `false` | ✅ with `state: latest`, skip packages/groups that are not installed |
+| `autoremove` | bool | `false` | ✅ may be used alone; `changed` only if the installed set changed |
+| `enablerepo`, `disablerepo` | list | `[]` | ✅ |
+| `exclude` | list | `[]` | ✅ `--exclude=` |
+| `disable_excludes` | str | - | ✅ |
+| `disable_plugin`, `enable_plugin` | list | `[]` | ✅ |
+| `disable_gpg_check` | bool | `false` | ✅ `--nogpgcheck` (only this option touches GPG) |
+| `validate_certs` | bool | `true` | ✅ `false` -> `--setopt=sslverify=0` (no longer disables GPG checks) |
+| `sslverify` | bool | `true` | ✅ `false` -> `--setopt=sslverify=0` |
+| `skip_broken` | bool | `false` | ✅ `--skip-broken` |
+| `allowerasing` | bool | `false` | ✅ `--allowerasing` |
+| `best` | bool | - | ✅ `true` -> `--best`, `false` -> `--nobest` |
+| `nobest` | bool | - | ✅ `--nobest` |
+| `allow_downgrade` | bool | `false` | ⚠ dnf5 only (`--allow-downgrade`); with dnf4/yum: ⏳ not supported yet |
+| `download_only`, `download_dir` | bool, str | `false`, - | ✅ `--downloadonly`, `--downloaddir=`; `changed` stays false for downloads |
+| `cacheonly` | bool | `false` | ✅ `-C` |
+| `conf_file` | str | - | ✅ `-c` (absolute path) |
+| `installroot` | str | `/` | ✅ `--installroot=` (rpm queries use `--root`) |
+| `releasever` | str | - | ✅ |
+| `security`, `bugfix` | bool | `false` | ✅ on install/upgrade; rejected for `state: absent` |
+| `install_weak_deps` | bool | `true` | ⚠ `false` -> `--setopt=install_weak_deps=False`; ignored on legacy yum (EL7) |
+| `use_backend` | str | `auto` | ⚠ `auto` picks dnf5, then dnf; `dnf`/`dnf4`/`yum4` -> `dnf`; `dnf5` -> `dnf5`; `yum` = `auto` |
+| `lock_timeout` | int | `30` | ⏳ not supported yet (dnf has no lock-wait option; it waits for the lock by itself) |
+| `use_sudo` | str | `auto` | ✅ repo-wide: `auto` (sudo -n if not root) / `true` / `false` |
 
-### Repositories
-| Parameter | Type | Description |
-|---|---|---|
-| `enablerepo` | list/str | Repos to enable for this transaction |
-| `disablerepo` | list/str | Repos to disable for this transaction |
-| `disable_excludes` | str | `all`, `main`, or repoid to disable excludes |
+## How `changed` is decided
 
-### Transaction Control
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `allow_downgrade` | bool | `false` | Allow version downgrade |
-| `allowerasing` | bool | `false` | Allow erasing packages to resolve deps |
-| `nobest` | bool | `false` | Don't force highest version |
-| `install_weak_deps` | bool | `true` | Install weak dependencies |
-| `skip_broken` | bool | `false` | Skip unavailable/broken packages |
-| `download_only` | bool | `false` | Download only, don't install |
-| `download_dir` | str | — | Alternate download directory |
-| `cacheonly` | bool | `false` | Use system cache only |
+Before and after each transaction the module compares the installed set (`rpm -qa`, sorted, hashed); `changed` is true only when it differs. This is locale independent and does not parse dnf output. In check mode nothing is run: `present`/`absent` predict from `rpm -q`, `latest` from `check-update` (exit 100), `autoremove` from `repoquery --unneeded`.
 
-### Updates
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `update_cache` / `expire-cache` | bool | `false` | Refresh cache before transaction |
-| `update_only` | bool | `false` | Only update existing packages |
-| `bugfix` | bool | `false` | Only bugfix updates (state=present or latest) |
-| `security` | bool | `false` | Only security updates (state=present or latest) |
+## Return values
 
-### Security & GPG
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `disable_gpg_check` | bool | `false` | Skip GPG signature check |
-| `sslverify` | bool | `true` | SSL verification for repos |
-| `validate_certs` | bool | `true` | Validate HTTPS certs (URL sources) |
-
-### Paths
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `conf_file` | str | — | Custom dnf config file path |
-| `installroot` | str | `/` | Alternative install root |
-| `releasever` | str | — | Release version |
-
-### Plugins
-| Parameter | Type | Description |
-|---|---|---|
-| `disable_plugin` | list/str | Plugins to disable |
-| `enable_plugin` | list/str | Plugins to enable |
-
-### Other
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `autoremove` | bool | `false` | Remove orphaned leaf packages |
-| `exclude` | list/str | — | Packages to exclude |
-| `lock_timeout` | int | `30` | Lock wait timeout (seconds) |
-| `use_backend` | str | `auto` | `auto` / `dnf` / `dnf4` / `dnf5` (`yum` / `yum4` accepted, treated as `auto`) |
-| `use_sudo` | str/bool | `auto` | `auto` (auto-detect: sudo if non-root), `true` (always), `false` (never) |
-| `list` | str | — | Non-idempotent list commands |
-
-## Output
+Real output of `name: htop, state: latest, use_sudo: true` (harness with fake `dnf`/`rpm`):
 
 ```json
-{
-  "changed": true,
-  "failed": false,
-  "msg": "Package operation(s) completed successfully",
-  "rc": 0,
-  "results": [
-    "Installed: curl-8.0.1-1.fc38.x86_64"
-  ],
-  "invocation": {
-    "module_args": {
-      "name": ["curl"],
-      "state": "present"
-    }
-  }
-}
+{"changed": true, "failed": false, "msg": "dnf: changes applied", "rc": 0,
+ "results": ["install htop: changed"],
+ "invocation": {"module_args": {"name": ["htop"], "state": "latest", "use_sudo": true}}}
 ```
 
-Return values:
-- `changed` (bool) — whether any change occurred
-- `failed` (bool) — whether the operation failed
-- `msg` (str) — human-readable summary
-- `rc` (int) — always 0 (module exit code; dnf exit codes are in `results`)
-- `results` (list) — per-package outcome messages
-- `stdout` (str) — raw stdout from dnf (when present)
-- `stderr` (str) — raw stderr from dnf (when present)
-- `invocation` (dict) — original module arguments for callback plugins
+`stdout` / `stderr` carry the package manager output when present. Failures are valid JSON with `failed: true`, `rc` = exit code of the failing command (or 1), and the (stderr) message.
 
-## Sudo / Privilege Escalation
+## Sudoers
 
-This module handles privilege escalation **internally** — it calls `sudo -n` before every `dnf` command when running as a non-root user. This is the key design difference vs. Ansible's built-in `dnf` module:
+Exactly what the module runs through `sudo -n` (the flags you set are inserted between `-y` and the sub-command; `-y` always comes right after the binary):
 
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific `dnf` commands via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /usr/bin/dnf install *, /usr/bin/dnf remove *`
-- ✅ **Non-root users** can run package management with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-### `use_sudo` parameter
-
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, bare dnf if running as root |
-| `true` | Always use `sudo -n`, even if already root |
-| `false` | Never use sudo — run dnf directly |
-
-### Example sudoers configuration
-
-```sudo
-# Allow deploy user to manage packages without full root access
-deploy ALL=(root) NOPASSWD: /usr/bin/dnf install *, /usr/bin/dnf remove *, /usr/bin/dnf update *, /usr/bin/dnf list *, /usr/bin/dnf makecache
+```
+sudo -n dnf -y [flags] install <pkgs>
+sudo -n dnf -y [flags] upgrade [<pkgs>]
+sudo -n dnf -y [flags] remove <pkgs>
+sudo -n dnf -y [flags] autoremove
+sudo -n dnf -y [flags] makecache
+sudo -n dnf -y [flags] group install|upgrade|remove <group>
 ```
 
-### Playbook usage (no become)
-
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Install package
-      bash.dnf:
-        name: httpd
-        state: present
+```sudoers
+deploy ALL=(root) NOPASSWD: /usr/bin/dnf -y * install *, /usr/bin/dnf -y * remove *, /usr/bin/dnf -y * upgrade *
 ```
 
-## State Mapping
+**Warning:** package-manager wildcards (`install *`, `dnf *`) are effectively root-equivalent: the manager runs scriptlets of arbitrary RPMs and `--setopt`/`-c` can point at a hostile configuration or repository. Because of the `-y [flags]` ordering a restrictive sudoers entry cannot pin the exact argv. Grant it only to accounts you would trust with root.
 
-| Playbook State | dnf Command | Behavior |
-|---|---|---|
-| `present` | `dnf install` | Install if missing, no-op if present |
-| `latest` | `dnf update` / `dnf install` | Update to newest (install if missing) |
-| `absent` | `dnf remove` | Remove if present, no-op if absent |
-| `latest` + `update_only` | `dnf update` | Update existing only, skip new |
-| `present` + `autoremove` | `dnf install` + `dnf autoremove` | Install + clean orphans |
+## Limitations
 
-## Input validation
+- `dnf5` differs from dnf4 in some option spellings (`--nogpgcheck`, `--downloaddir`); only the dnf4 spellings plus `--allow-downgrade` for dnf5 are emitted. Verified with fake command harnesses, not on a Fedora 41+ host.
+- Group installed-check greps `group list --installed <group>` for the group name; environment groups (`@^env`) are not handled specially.
+- `.rpm` paths and URLs are always handed to the package manager; `changed` still comes from the installed-set comparison.
+- `lock_timeout` and the other brother options not listed as supported are rejected, never ignored.
 
-Parameters are validated before any host access (no sudo, no package-manager call). Any failure returns `failed: true` with a `msg` and exit code 1.
+## Validation
 
-- Unknown parameters: `Unsupported parameter(s): <names>`
-- `state` must be one of `absent, present, installed, removed, latest`
-- `use_backend` must be one of `auto, dnf, dnf4, dnf5, yum, yum4` (`yum`/`yum4` fall back to auto-detection); `use_sudo` one of `auto, true, false, yes, no`
-- Booleans (`autoremove`, `update_cache`, `update_only`, `allow_downgrade`, `allowerasing`, `nobest`, `install_weak_deps`, `skip_broken`, `download_only`, `cacheonly`, `bugfix`, `security`, `disable_gpg_check`, `sslverify`, `validate_certs`) accept `true/false/yes/no/on/off/1/0`
-- `lock_timeout` must be a non-negative integer
-- `conf_file`, `installroot`, `download_dir` must be absolute paths
-- `bugfix` / `security` are rejected with `state=absent`/`removed` (they filter install and update); `update_only` only has an effect with `state=latest` and is otherwise ignored
-- One of `name`, `list`, `autoremove` is required
+Arguments are validated before any host access; failures are valid JSON with `failed: true` and exit 1: unknown parameters (`Unsupported parameter(s): ...`), bad `state`/`use_backend`/`use_sudo`, non-boolean booleans, relative `conf_file`/`installroot`/`download_dir`, `security`/`bugfix` with `state: absent`, and none of `name`, `list`, `update_cache`, `autoremove` given.
+
+## Breaking changes
+
+- The package-manager exit status is honoured; a failed transaction now fails the task (before, the status was swallowed and groups were always considered installed).
+- `state: latest` installs missing packages and only upgrades when an update exists; `autoremove` is no longer always `changed`.
+- `validate_certs: false` no longer implies `disable_gpg_check`; it sets `sslverify=0`. `sslverify` works.
+- `lock_timeout` no longer maps to the network `timeout` setopt; it is rejected as not supported yet.
+- `allow_downgrade` no longer emits the invalid `--setopt=allow_downgrade=True`.
+- `update_cache` failure fails the task.
+- `best` is now supported (it was rejected).

@@ -1,118 +1,144 @@
-# bash.lineinfile.sh — Bash Lineinfile Module (callable as `bash.lineinfile:`)
+# bash.lineinfile — pure-Bash `ansible.builtin.lineinfile` (callable as `bash.lineinfile:`)
 
-## Overview
+Ensures a line is present in a file, replaces the last line matching a regular expression, or removes lines. Runs as the connecting user and escalates single commands with `sudo -n` when needed, so no Ansible `become` is required. Needs `bash`, `awk` and coreutils (`mktemp`, `cp`, `tee`, `mv`).
 
-A pure Bash replacement for `ansible.builtin.lineinfile` — callable as **`bash.lineinfile:`** in Ansible playbooks. Ensures a line is present or absent in a file, with optional regex matching for flexible line identification. Designed for environments with fine-grained sudo policies.
+## Examples
 
-Key differences from `ansible.builtin.lineinfile`:
-- ✅ **No `become` required** — the module handles privilege escalation internally via `sudo -n`
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /bin/sed -i *`
-- ✅ **Zero Python dependencies** — runs anywhere Bash and basic UNIX tools (`sed`, `grep`) are available
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-## Quick Start
+All of these are exercised by `playbooks/test_lineinfile.yml` or the harness.
 
 ```yaml
-- hosts: all
-  tasks:
-    - name: Ensure my config line exists
-      bash.lineinfile:
-        path: /etc/myapp.conf
-        line: "log_level=debug"
+- name: Ensure a line is present (appended at EOF when missing)
+  bash.lineinfile:
+    path: /etc/myapp.conf
+    line: "managed_by = bash.lineinfile"
 
-    - name: Remove old setting
-      bash.lineinfile:
-        path: /etc/myapp.conf
-        regex: "^log_level=.*"
-        state: absent
+- name: Replace the LAST line matching ^foo= in place (append if none matches)
+  bash.lineinfile:
+    path: /etc/myapp.conf
+    regexp: '^foo='
+    line: 'foo=9'
 
-    - name: Create file and add line
-      bash.lineinfile:
-        path: /etc/myapp.d/custom.conf
-        line: "include /etc/myapp.d/extra.conf"
-        create: true
+- name: Remove every line matching a regular expression
+  bash.lineinfile:
+    path: /etc/myapp.conf
+    regex: '^x/y='          # alias of regexp
+    state: absent
+
+- name: Remove an exact line (compared literally, special characters are safe)
+  bash.lineinfile:
+    path: /etc/myapp.conf
+    line: 'cmd ( a | b ) /p $HOME'
+    state: absent
+
+- name: Create the file (and missing parent directories) when it does not exist
+  bash.lineinfile:
+    path: /etc/myapp.d/custom.conf
+    line: "include /etc/myapp.d/extra.conf"
+    create: true
 ```
 
 ## Parameters
 
-| Parameter | Type | Default | Required | Description |
-|---|---|---|---|---|
-| `path` | str | — | **yes** | The absolute path to the file to modify. |
-| `line` | str | — | no | The literal line to insert or ensure present. When `state=absent` with no `regex`, lines matching this literal string are removed. |
-| `regex` | str | — | no | Extended regex (`grep -E` style) to match existing lines. When provided, deletion targets the regex pattern; insertion still appends the literal `line`. Use this to replace or remove lines matching a pattern rather than an exact string. |
-| `state` | str | `present` | no | `present` — ensure the line is in the file. `absent` — ensure all matching lines are removed. |
-| `create` | bool | `false` | no | If `true`, create the target file (and any missing parent directories) when it does not exist. If `false` (default), the module fails when the file is missing. |
-| `use_sudo` | str/bool | `auto` | no | Sudo escalation policy. See [Sudo](#sudo--privilege-escalation) section. |
+Every option of `ansible.builtin.lineinfile`. Options marked ⏳ are rejected with `<option> is not supported yet (see docs/COVERAGE.md)` when supplied.
+
+| Name | Type | Default | Status |
+|---|---|---|---|
+| `path` (aliases `dest`, `destfile`, `name`) | path | — (required) | ✅ supported |
+| `line` (alias `value`) | str | — | ✅ supported (compared as a whole line, literally; a trailing `\r` in the file is ignored) |
+| `regexp` (alias `regex`) | str | — | ⚠ partial: POSIX ERE evaluated by `awk` (no Python-only syntax such as `\d`, `(?i)`, look-arounds) |
+| `search_string` | str | — | ✅ supported (literal substring) |
+| `state` | str | `present` | ✅ supported (`present`, `absent`) |
+| `create` | bool | `false` | ✅ supported (also creates missing parent directories, like the brother) |
+| `firstmatch` | bool | `false` | ✅ supported (applies to `regexp` / `search_string`) |
+| `insertafter` | str | — (`EOF`) | ⏳ not supported yet (new lines are always appended at EOF) |
+| `insertbefore` | str | — | ⏳ not supported yet |
+| `backrefs` | bool | `false` | ⏳ not supported yet |
+| `backup` | bool | `false` | ⏳ not supported yet |
+| `validate` | str | — | ⏳ not supported yet |
+| `encoding` | str | `utf-8` | ⏳ not supported yet (bytes are passed through unchanged) |
+| `owner`, `group`, `mode` | str/raw | — | ⏳ not supported yet (mode and owner of an existing file are preserved) |
+| `attributes` (alias `attr`), `selevel`, `serole`, `setype`, `seuser`, `unsafe_writes` | — | — | ⏳ not supported yet |
+| `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` when not root; `true` = always `sudo -n`; `false` = never |
+
+Semantics (same as the brother):
+
+- `state=present` with `regexp`/`search_string`: the last matching line (first with `firstmatch: true`) is replaced in place. If nothing matches and the exact `line` is already in the file, nothing changes; otherwise `line` is appended.
+- `state=present` without `regexp`: `line` is appended unless an identical line exists.
+- `state=absent`: removes all lines matching `regexp`, containing `search_string`, or equal to `line`. A missing file is reported as `changed: false` (`msg: file not present`).
+- `path` must not be a directory. With `create: false` a missing file fails with `Destination <path> does not exist !`.
 
 ## Return values
+
+Real output of the "replace the last match" example:
 
 ```json
 {
   "changed": true,
   "failed": false,
-  "msg": "Line state updated in /etc/myapp.conf",
-  "rc": 0,
+  "msg": "line replaced",
   "invocation": {
-    "args": {
-      "path": "/etc/myapp.conf",
+    "module_args": {
+      "path": "/tmp/demo/app.conf",
       "line": "log_level=debug",
-      "regex": "",
+      "regexp": "^log_level=",
+      "search_string": null,
       "state": "present",
-      "create": "false",
-      "use_sudo": "auto"
+      "create": false,
+      "firstmatch": false,
+      "use_sudo": "false"
     }
   }
 }
 ```
 
-- `changed` (bool) — whether any modification was made
-- `failed` (bool) — whether the operation failed
-- `msg` (str) — human-readable summary of the outcome
-- `rc` (int) — always 0 on success
-- `invocation` (dict) — original module arguments for callback plugins and debugging
+`msg` is `line added`, `line replaced`, `<n> line(s) removed` or empty when nothing changed. `found` (int) is added for `state=absent`. On failure `failed: true` and `msg` explain the problem; exit code 1.
 
-## Sudo / Privilege Escalation
+## How the file is written
 
-This module handles privilege escalation **internally** — it calls `sudo -n` before file-modifying commands (`sed`, `grep`, `bash`) when running as a non-root user. This is the key design difference vs. Ansible's built-in `lineinfile` module:
+1. The file is read as the connecting user (or with `sudo -n cat` when it is not readable).
+2. The new content is built with `awk` into a private temp file. `line`, `regexp` and `search_string` are passed through the environment, so they are never parsed as code. There is no `sed`, `bash -c` or `eval`.
+3. If something changed, a temp file is created next to the target, its mode/owner are copied from the original (`cp -p`, or umask-default mode for a new file), the content is written with `tee`, and the temp file is renamed over the target with `mv -f` (atomic). Symlinks are resolved first.
 
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific file operations via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /bin/sed -i *`
-- ✅ **Non-root users** can manage files with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
+## Sudo
 
-### `use_sudo` parameter
+With `use_sudo: auto` and a non-root user, these exact commands run as root (`<dir>`/`<file>` = the target, `XXXXXX` = random suffix):
 
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, runs directly if already root |
-| `true` | Always use `sudo -n`, even if already root |
-| `false` | Never use sudo — run commands directly |
+```
+sudo -n test -e|-d <path>                      # only if the parent dir is not searchable by the user
+sudo -n cat -- <file>                          # only if the file is not readable by the user
+sudo -n mkdir -p -- <dir>                      # create=true and the directory is missing
+sudo -n mktemp <dir>/.<file>.XXXXXX
+sudo -n cp -p -- <dir>/<file> <dir>/.<file>.XXXXXX
+sudo -n chmod <mode> -- <dir>/.<file>.XXXXXX   # new file only
+sudo -n tee -- <dir>/.<file>.XXXXXX
+sudo -n mv -f -- <dir>/.<file>.XXXXXX <dir>/<file>
+sudo -n rm -f -- <dir>/.<file>.XXXXXX          # cleanup after a failed write
+```
 
-### Example sudoers configuration
+Example sudoers for one file:
 
 ```sudo
-# Allow deploy user to edit application config files without full root access
-deploy ALL=(root) NOPASSWD: /bin/sed -i *, /usr/bin/grep *
+deploy ALL=(root) NOPASSWD: /usr/bin/mktemp /etc/.myapp.conf.XXXXXX, \
+  /usr/bin/cp -p -- /etc/myapp.conf /etc/.myapp.conf.*, \
+  /usr/bin/tee -- /etc/.myapp.conf.*, \
+  /usr/bin/mv -f -- /etc/.myapp.conf.* /etc/myapp.conf, \
+  /usr/bin/rm -f -- /etc/.myapp.conf.*
 ```
 
-### Playbook usage (no become)
+> ⚠ **Effectively root-equivalent.** In sudoers, `*` also matches spaces, so `tee -- /etc/.myapp.conf.*` allows `tee -- /etc/.myapp.conf.x /etc/shadow`. The same applies to the `cp`, `mv` and `rm` lines. Any rule that lets this module write files must be treated as full root access for that user. Rules with wildcard paths (`/etc/*`) are root access without doubt.
 
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Ensure config line exists
-      bash.lineinfile:
-        path: /etc/myapp.conf
-        line: "worker_count=4"
-```
+## Limitations
+
+- `regexp` is POSIX ERE (awk), not Python `re`.
+- A file whose last line has no trailing newline gets one when it is rewritten.
+- SELinux contexts are not copied explicitly; the temp file gets the directory default context.
+- Options marked ⏳ are rejected, not ignored.
 
 ## Input validation
 
-Checked before any host access (no sudo, no file reads); failures exit 1 with `failed: true`.
+Checked before any host access; failures return `failed: true` and exit 1:
 
-- Unknown parameters are rejected: `Unsupported parameter(s): <keys>`.
-- `path` is required and must be absolute and single-line; `state` must be `present` or `absent`.
-- `create` must be a boolean; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
-- `line` and `regex` must not contain newlines.
-- `state=present` requires `line`; `state=absent` requires `line` or `regex`.
+- Unknown parameters fail with `Unsupported parameter(s): <keys>`. Unimplemented brother options fail with `<option> is not supported yet (see docs/COVERAGE.md)`.
+- `path` is required, absolute and single-line. `state` must be `present` or `absent`. `create`/`firstmatch` must be booleans. `use_sudo` must be `auto`/`true`/`false`/`yes`/`no`.
+- `line`, `regexp`, `search_string` must not contain newlines. `regexp` and `search_string` are mutually exclusive.
+- `state=present` requires `line`. `state=absent` requires one of `line`, `search_string`, `regexp`.

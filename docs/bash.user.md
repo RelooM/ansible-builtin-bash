@@ -1,181 +1,74 @@
-# bash.user.sh — Bash User Module (callable as `bash.user:`)
+# bash.user
 
-## Overview
+Creates, modifies and removes local users with `useradd`/`usermod`/`userdel`, callable as **`bash.user:`**. Brother: `ansible.builtin.user`.
 
-A pure Bash replacement for `ansible.builtin.user` — callable as **`bash.user:`** in Ansible playbooks. Designed for environments with fine-grained sudo policies. Mirrors the core parameter surface of the original Python module.
+## Parameters
 
-## Usage
+Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
+
+| Parameter | Type | Default (brother) | Status |
+|---|---|---|---|
+| `name` (alias `user`) | str | — (required) | ✅ |
+| `state` | str | `present` | ✅ `present`, `absent` |
+| `uid` | int | — | ✅ |
+| `non_unique` | bool | `false` | ✅ `-o`, requires `uid` |
+| `group` | str | — | ✅ name or numeric GID, compared by GID. Unset on create: `useradd` default (usually creates a group named like the user; no `-N` any more) |
+| `groups` | list | — | ✅ exact set (primary group implied), order-insensitive; idempotent |
+| `append` | bool | `false` | ✅ only adds missing groups; idempotent |
+| `comment` | str | — | ✅ no `:` |
+| `home` | path | — | ✅ absolute |
+| `move_home` | bool | `false` | ✅ |
+| `shell` | path | — | ✅ absolute |
+| `skeleton` | path | — | ✅ create only |
+| `create_home` (alias `createhome`) | bool | `true` | ✅ `-m` / `-M` |
+| `system` | bool | `false` | ✅ `useradd -r` (no extra UID range check any more) |
+| `password` | str | — | ⚠ a **pre-hashed** crypt string. Compared with the `/etc/shadow` hash (read with `sudo -n getent shadow`); applied via `chpasswd -e` on stdin (not in `ps`). Always "update_password: always" semantics |
+| `remove` | bool | `false` | ✅ `userdel -r` |
+| `force` | bool | `false` | ✅ `userdel -f` |
+| `update_password`, `password_lock`, `password_expire_max`, `password_expire_min`, `password_expire_warn`, `password_expire_account_disable`, `expires` | | | ⏳ |
+| `generate_ssh_key`, `ssh_key_bits`, `ssh_key_comment`, `ssh_key_file`, `ssh_key_passphrase`, `ssh_key_type` | | | ⏳ |
+| `uid_min`, `uid_max`, `umask`, `local`, `hidden`, `seuser`, `authorization`, `role`, `profile`, `login_class` | | | ⏳ |
+| `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
+
+Removed (not in the brother): `uid_range`.
+
+## Examples
 
 ```yaml
-- hosts: all
-  tasks:
-    - name: Create user
-      bash.user:
-        name: deploy
-        state: present
-        shell: /bin/bash
-        groups: sudo,docker
-        comment: "Deploy User"
+- bash.user:
+    name: deploy
+    shell: /bin/bash
+    groups: [docker, adm]
+    append: true
+- bash.user:
+    name: deploy
+    password: "{{ 'S3cret!' | password_hash('sha512') }}"   # a hash, never plaintext
+  no_log: true
+- bash.user: { name: olduser, state: absent, remove: true }
 ```
 
-### Core
+## Return values
 
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `name` | str | — | Username (**required**) |
-| `state` | str | `present` | `present` / `absent` |
-
-### Identity
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `uid` | int | — | User ID (must be non-negative integer) |
-| `group` | str | — | Primary group name or GID |
-| `groups` | list/str | — | Supplementary groups (comma-separated) |
-| `system` | bool | `false` | Create as system user (`useradd -r`) |
-| `non_unique` | bool | `false` | Allow non-unique UID (only with `uid` set) |
-| `uid_range` | str | — | UID range for validation (e.g., `100-999` or single number) |
-
-### Home & Shell
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `home` | str | — | Home directory path |
-| `shell` | str | — | Login shell path |
-| `create_home` | bool | `true` | Create home directory for new users (`-m`/`-M`) |
-| `move_home` | bool | `false` | Move home directory when changing home path |
-| `skeleton` | str | — | Skeleton directory for new home (`-k`) |
-
-### Account
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `comment` | str | — | GECOS field (full name, etc.) |
-| `password` | str | — | Encrypted password string (hashed) |
-
-### Removal
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `remove` | bool | `false` | Remove home directory and mail spool on `state=absent` |
-| `force` | bool | `false` | Force removal even if user is logged in |
-
-### Groups
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `append` | bool | `false` | Append to supplementary groups (don't replace existing) |
-
-### Privilege
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `use_sudo` | str/bool | `auto` | `auto` (auto-detect: sudo if non-root), `true` (always), `false` (never) |
-
-## Output
+Real output (commands stubbed):
 
 ```json
-{
-  "changed": true,
-  "failed": false,
-  "msg": "User operation(s) completed successfully",
-  "rc": 0,
-  "results": [
-    "Created user deploy"
-  ],
-  "invocation": {
-    "module_args": {
-      "name": "deploy",
-      "state": "present",
-      "shell": "/bin/bash",
-      "groups": "sudo,docker",
-      "system": false,
-      "create_home": true
-    }
-  }
-}
+{"changed": true,"failed": false,"msg": "User operation(s) completed successfully","rc": 0,"results": ["Created user bob", "Set password for bob"],"invocation": {"module_args": {"name": "bob", "state": "present", "groups": "dev", "shell": "/bin/bash", "system": false, "password": "********", "remove": false, "create_home": true, "move_home": false, "non_unique": false, "force": false, "append": false, "use_sudo": "auto"}}}
 ```
 
-Return values:
-- `changed` (bool) — whether any change occurred
-- `failed` (bool) — whether the operation failed
-- `msg` (str) — human-readable summary
-- `rc` (int) — always 0 (module exit code; command exit codes are in `results`)
-- `results` (list) — per-operation outcome messages
-- `stdout` (str) — raw stdout from useradd/usermod/userdel (when present)
-- `stderr` (str) — raw stderr (when present)
-- `invocation` (dict) — original module arguments for callback plugins
+The password hash is never echoed; it is `********` in `invocation`. Still use `no_log: true` on the task, because Ansible itself logs the task arguments.
 
-## Sudo / Privilege Escalation
+## Sudo
 
-This module handles privilege escalation **internally** — it calls `sudo -n` before every `useradd`/`usermod`/`userdel` command when running as a non-root user. This is the key design difference vs. Ansible's built-in `user` module:
-
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific commands via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /usr/sbin/useradd, /usr/sbin/userdel, /usr/sbin/usermod`
-- ✅ **Non-root users** can manage users with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-### `use_sudo` parameter
-
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, bare commands if running as root |
-| `true` | Always use `sudo -n`, even if already root |
-| `false` | Never use sudo — run commands directly |
-
-### Example sudoers configuration
+Queries run without sudo: `getent passwd|group`, `id`. The shadow hash read needs root: `sudo -n getent shadow <user>` (only when `password` is set). Changes: `sudo -n useradd|usermod|userdel ...` and `sudo -n chpasswd -e`.
 
 ```sudo
-# Allow deploy user to manage users without full root access
-deploy ALL=(root) NOPASSWD: /usr/sbin/useradd, /usr/sbin/userdel, /usr/sbin/usermod, /usr/sbin/usermod *, /usr/sbin/useradd *, /usr/sbin/userdel *
+deploy ALL=(root) NOPASSWD: /usr/sbin/useradd *, /usr/sbin/usermod *, /usr/sbin/userdel *, /usr/sbin/chpasswd -e, /usr/bin/getent shadow *
 ```
 
-### Playbook usage (no become)
+WARNING: `usermod *`, `useradd *` and `chpasswd` are **root-equivalent**: the holder can change the UID of any account to 0, set root's password or shell, or add themselves to `sudo`/`wheel`. Grant them only to fully trusted automation accounts; there is no safe wildcard form. Narrow per-user entries (`usermod -aG docker deploy`) cover only fixed argument sets.
 
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Create deploy user
-      bash.user:
-        name: deploy
-        state: present
-        shell: /bin/bash
-        groups: sudo
-        comment: "Deploy User"
-```
+## Limitations
 
-## State Mapping
-
-| Playbook State | Command | Behavior |
-|---|---|---|
-| `present` | `useradd` | Create if missing, `usermod` if exists but differs |
-| `absent` | `userdel` | Remove if present, no-op if absent |
-| `absent` + `remove=true` | `userdel -r` | Remove user + home directory |
-| `absent` + `force=true` | `userdel -f` | Force removal even if logged in |
-
-## Idempotency
-
-The module checks the current user state via `getent passwd` before making changes:
-- **Create** — only runs `useradd` if the user doesn't exist
-- **Modify** — compares current UID, GID, home, shell, comment, and groups; only runs `usermod` if something differs
-- **Remove** — only runs `userdel` if the user exists
-
-If no changes are needed, the module returns `changed: false` with `msg: "Nothing to do — user is already in desired state"`.
-
-## Boolean Value Parsing
-
-All boolean parameters accept: `1`/`yes`/`true`/`True`/`TRUE` (case-insensitive) for `true`, and `0`/`no`/`false`/`False`/`FALSE` for `false`.
-
-## Input validation
-
-Input is validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true`, exit code 1 and a clear `msg`. Unknown parameters are rejected (`Unsupported parameter(s): ...`). Boolean parameters accept `true/false/yes/no` (also `on/off/1/0`).
-
-- `name` is required and must match `^[A-Za-z_][A-Za-z0-9_.-]*\$?$`.
-- `state` must be `present` or `absent`.
-- `uid` and a numeric `group` must be integers between 0 and 4294967294; `uid_range` must be `N-M` (min <= max) or a single number.
-- `non_unique` requires `uid`.
-- `group` is a group name or GID; `groups` is a comma-separated list of group names (or GIDs) with no empty items.
-- `home`, `shell` and `skeleton` must be absolute paths; `comment` must be a single line without `:`; `password` must be a single line.
-- Booleans: `system`, `non_unique`, `create_home`, `move_home`, `remove`, `force`, `append`.
-- `use_sudo` must be one of `auto`, `true`, `false`, `yes`, `no`.
+- Linux shadow-utils only. Passwords must be pre-hashed.
+- `update_password` is not supported: an existing different hash is always replaced.
+- No SSH key generation, no password ageing, no `local`.

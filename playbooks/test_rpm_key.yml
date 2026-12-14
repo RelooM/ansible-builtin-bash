@@ -1,14 +1,25 @@
 ---
-# Test playbook for bash.rpm_key — exercises the SAFE paths: removing a
-# non-existent / bogus key (no-op, idempotent) via both `key` and `key_id`.
-# A real import (present) requires a trusted key source and is intentionally
-# not performed here to keep the test side-effect free.
+# Test playbook for bash.rpm_key — removing a key ID that is not imported is a
+# safe no-op; then a full round trip with a throwaway key generated on the
+# target (gpg, scratch GNUPGHOME): import (changed), import again (idempotent:
+# the key ID is read from the key file), remove by long key ID (uses the LAST
+# 8 hex digits like rpm), remove again (no-op). block/always removes the test
+# key from the RPM database and deletes the scratch files.
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_rpm_key.yml --module-path library --limit redhat
 - hosts: redhat
   gather_facts: true
+  vars:
+    rk_dir: /tmp/bashmods_rpm_key_test
   tasks:
+    - name: VALIDATE — check input vars
+      ansible.builtin.assert:
+        that:
+          - rk_dir is string and rk_dir is match('^/(var/)?tmp/[A-Za-z0-9._-]+$')
+        fail_msg: "rk_dir must be a directory directly under /tmp or /var/tmp (it is deleted at cleanup)"
+        quiet: true
+
     # ---- Negative tests: bad input must be rejected before any change ----
     - name: NEG bash.rpm_key — rejects bad state
       bash.rpm_key:
@@ -16,140 +27,152 @@
         state: "bogus"
       register: neg_state
       ignore_errors: true
-    - name: NEG ASSERT — bad state rejected
-      ansible.builtin.assert:
-        that:
-          - neg_state is failed
-          - neg_state is not changed
-          - "'state must be one of:' in neg_state.msg"
-        fail_msg: "expected validation failure, got: {{ neg_state }}"
-        quiet: true
-
-    - name: NEG bash.rpm_key — rejects missing key for present
-      bash.rpm_key:
-        state: "present"
-      register: neg_req
-      ignore_errors: true
-    - name: NEG ASSERT — missing key for present rejected
-      ansible.builtin.assert:
-        that:
-          - neg_req is failed
-          - neg_req is not changed
-          - "'key is required when state=present' in neg_req.msg"
-        fail_msg: "expected validation failure, got: {{ neg_req }}"
-        quiet: true
-
-    - name: NEG bash.rpm_key — rejects absent without key or key_id
+    - name: NEG bash.rpm_key — rejects missing key
       bash.rpm_key:
         state: "absent"
-      register: neg_abs
+      register: neg_req
       ignore_errors: true
-    - name: NEG ASSERT — absent without key or key_id rejected
-      ansible.builtin.assert:
-        that:
-          - neg_abs is failed
-          - neg_abs is not changed
-          - "'one of key_id, key is required' in neg_abs.msg"
-        fail_msg: "expected validation failure, got: {{ neg_abs }}"
-        quiet: true
-
-    - name: NEG bash.rpm_key — rejects key that is not a URL or absolute path
+    - name: NEG bash.rpm_key — rejects key that is not a URL, file or key ID
       bash.rpm_key:
         key: "not-a-url"
         state: "present"
       register: neg_fmt
       ignore_errors: true
-    - name: NEG ASSERT — key that is not a URL or absolute path rejected
-      ansible.builtin.assert:
-        that:
-          - neg_fmt is failed
-          - neg_fmt is not changed
-          - "'key must be an http(s):// or file:// URL' in neg_fmt.msg"
-        fail_msg: "expected validation failure, got: {{ neg_fmt }}"
-        quiet: true
-
-    - name: NEG bash.rpm_key — rejects non-hex key_id
+    - name: NEG bash.rpm_key — rejects a key ID for state=present (needs a key file)
       bash.rpm_key:
-        key_id: "xyz"
+        key: "DEADBEEF"
+        state: "present"
+      register: neg_kidpresent
+      ignore_errors: true
+    - name: NEG bash.rpm_key — key_id is not a brother option (use key=<id>)
+      bash.rpm_key:
+        key: "DEADBEEF"
+        key_id: "DEADBEEF"
         state: "absent"
       register: neg_kid
       ignore_errors: true
-    - name: NEG ASSERT — non-hex key_id rejected
-      ansible.builtin.assert:
-        that:
-          - neg_kid is failed
-          - neg_kid is not changed
-          - "'key_id must be 8 to 40 hex digits' in neg_kid.msg"
-        fail_msg: "expected validation failure, got: {{ neg_kid }}"
-        quiet: true
-
     - name: NEG bash.rpm_key — rejects non-boolean validate_certs
       bash.rpm_key:
         key: "/nonexistent-neg-test"
         validate_certs: "maybe"
       register: neg_bool
       ignore_errors: true
-    - name: NEG ASSERT — non-boolean validate_certs rejected
-      ansible.builtin.assert:
-        that:
-          - neg_bool is failed
-          - neg_bool is not changed
-          - "'validate_certs must be a boolean' in neg_bool.msg"
-        fail_msg: "expected validation failure, got: {{ neg_bool }}"
-        quiet: true
-
     - name: NEG bash.rpm_key — rejects bad use_sudo
       bash.rpm_key:
         key: "/nonexistent-neg-test"
         use_sudo: "maybe"
       register: neg_sudo
       ignore_errors: true
-    - name: NEG ASSERT — bad use_sudo rejected
-      ansible.builtin.assert:
-        that:
-          - neg_sudo is failed
-          - neg_sudo is not changed
-          - "'use_sudo must be one of:' in neg_sudo.msg"
-        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
-        quiet: true
-
     - name: NEG bash.rpm_key — rejects unknown parameter
       bash.rpm_key:
         key: "/nonexistent-neg-test"
         bogus_param: 1
       register: neg_unknown
       ignore_errors: true
-    - name: NEG ASSERT — unknown parameter rejected
+    - name: NEG ASSERT — all bad inputs rejected without change
       ansible.builtin.assert:
         that:
-          - neg_unknown is failed
-          - neg_unknown is not changed
-          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
-        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+          - item.0 is failed and item.0 is not changed
+          - item.1 in item.0.msg
+        fail_msg: "expected validation failure '{{ item.1 }}', got: {{ item.0 }}"
         quiet: true
+      loop:
+        - [ "{{ neg_state }}", "state must be one of:" ]
+        - [ "{{ neg_req }}", "key is required" ]
+        - [ "{{ neg_fmt }}", "Not a valid key" ]
+        - [ "{{ neg_kidpresent }}", "a valid file must be given" ]
+        - [ "{{ neg_kid }}", "Unsupported parameter(s): key_id" ]
+        - [ "{{ neg_bool }}", "validate_certs must be a boolean" ]
+        - [ "{{ neg_sudo }}", "use_sudo must be one of:" ]
+        - [ "{{ neg_unknown }}", "Unsupported parameter(s): bogus_param" ]
+      loop_control:
+        label: "{{ item.1 }}"
+    # Every brother option (key, state, fingerprint, validate_certs) is
+    # implemented, so there is no "not supported yet" case for this module.
 
-    - name: bash.rpm_key — absent bogus key (no-op, expect changed=false)
+    - name: bash.rpm_key — absent key ID that is not imported (no-op)
       bash.rpm_key:
-        key: BADSIGBADKEY0000
+        key: "DEADBEEF0BADF00D"
         state: absent
       register: rk_r1
-
-    - name: bash.rpm_key — absent bogus key (idempotent)
+    - name: bash.rpm_key — absent short key ID with 0x prefix (no-op)
       bash.rpm_key:
-        key: BADSIGBADKEY0000
+        key: "0xDEADBEEF"
         state: absent
       register: rk_r2
-
-    - name: bash.rpm_key — absent bogus key_id (no-op)
-      bash.rpm_key:
-        key_id: DEADBEEF0BADF00D
-        state: absent
-      register: rk_r3
-
-    - name: ASSERT — removing a missing key is a safe no-op (no failures)
+    - name: ASSERT — removing a missing key is a safe no-op
       ansible.builtin.assert:
         that:
           - rk_r1 is success and rk_r1 is not changed
           - rk_r2 is success and rk_r2 is not changed
-          - rk_r3 is success and rk_r3 is not changed
-        fail_msg: "bash.rpm_key test failed"
+        fail_msg: "bash.rpm_key no-op test failed"
+
+    - block:
+        - name: Generate a throwaway signing key (scratch GNUPGHOME)
+          ansible.builtin.shell: |
+            set -e
+            umask 077
+            mkdir -p {{ rk_dir | quote }}/gnupg
+            export GNUPGHOME={{ rk_dir | quote }}/gnupg
+            gpg --batch --quiet --passphrase '' --quick-gen-key 'bashmods rpm_key test <rpmkey@bashmods.invalid>' ed25519 sign never
+            gpg --batch --armor --export rpmkey@bashmods.invalid > {{ rk_dir | quote }}/test.asc
+            chmod 0644 {{ rk_dir | quote }}/test.asc
+            chmod 0755 {{ rk_dir | quote }}
+            gpg --batch --with-colons --show-keys {{ rk_dir | quote }}/test.asc | awk -F: '$1=="pub"{print $5; exit}'
+          register: rk_gen
+          changed_when: false
+
+        - name: bash.rpm_key — import test key (expect changed)
+          bash.rpm_key:
+            key: "{{ rk_dir }}/test.asc"
+          register: rk_i1
+        - name: bash.rpm_key — import again (idempotent)
+          bash.rpm_key:
+            key: "{{ rk_dir }}/test.asc"
+          register: rk_i2
+        - name: Query the gpg-pubkey package of the test key
+          ansible.builtin.command: rpm -q gpg-pubkey-{{ rk_gen.stdout[-8:] | lower }}
+          register: rk_q1
+          changed_when: false
+          failed_when: false
+        - name: bash.rpm_key — remove by long key ID (expect changed)
+          bash.rpm_key:
+            key: "{{ rk_gen.stdout }}"
+            state: absent
+          register: rk_d1
+        - name: bash.rpm_key — remove again (no-op)
+          bash.rpm_key:
+            key: "{{ rk_gen.stdout }}"
+            state: absent
+          register: rk_d2
+        - name: Query again
+          ansible.builtin.command: rpm -q gpg-pubkey-{{ rk_gen.stdout[-8:] | lower }}
+          register: rk_q2
+          changed_when: false
+          failed_when: false
+
+        - name: ASSERT — import is idempotent and removal uses the right key ID
+          ansible.builtin.assert:
+            that:
+              - rk_i1 is changed
+              - rk_i2 is not changed
+              - rk_q1.rc == 0
+              - rk_d1 is changed
+              - rk_d2 is not changed
+              - rk_q2.rc != 0
+            fail_msg: "bash.rpm_key round trip failed"
+
+      always:
+        - name: CLEANUP — remove the test key from the RPM database (always)
+          ansible.builtin.command: rpm --erase --allmatches gpg-pubkey-{{ rk_gen.stdout[-8:] | lower }}
+          become: true
+          when: rk_gen.stdout | default('') is match('^[0-9A-F]{16}$')
+          register: rk_clean
+          changed_when: rk_clean.rc == 0
+          failed_when: false
+        - name: CLEANUP — remove scratch dir (always)
+          ansible.builtin.file:
+            path: "{{ rk_dir }}"
+            state: absent
+          become: true
+          failed_when: false

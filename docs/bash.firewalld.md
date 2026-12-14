@@ -1,154 +1,99 @@
-# bash.firewalld.sh — Bash Firewalld Module (callable as `bash.firewalld:`)
+# bash.firewalld
 
-## Overview
+Manages firewalld services, ports, rich rules, sources, interfaces, ICMP blocks and masquerading with `firewall-cmd`, callable as **`bash.firewalld:`**. Brother: `ansible.posix.firewalld`.
 
-A pure Bash replacement for `ansible.posix.firewalld` — callable as **`bash.firewalld:`** in Ansible playbooks. Manages firewalld zones, services, ports, rich rules, and network configuration via `firewall-cmd`. Designed for environments with fine-grained sudo policies — escalates only the specific firewall commands rather than requiring full root access.
+**Defaults follow the brother and differ from earlier versions** (see BREAKING below).
 
-## Quick Start
+## Parameters
+
+Status: ✅ implemented, ⚠ partial, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
+
+| Parameter | Type | Default (brother) | Status |
+|---|---|---|---|
+| `state` | str | — (**required**) | ⚠ `enabled`, `disabled`. `present`/`absent` (zone create/delete) → `state=present is not supported yet` |
+| `permanent` | bool | `false` | ✅ change the permanent configuration |
+| `immediate` | bool | `false` | ✅ change the runtime configuration. As in the brother, **`immediate` becomes `true` when `permanent` is not true** (so neither set = runtime only) |
+| `offline` | bool | `false` | ✅ requires `permanent: true` (`offline cannot be enabled unless permanent changes are allowed`). As in the brother it only matters when the daemon is **not** running: then `firewall-offline-cmd` edits the permanent config and `immediate` is dropped. With a running daemon the normal online path is used and `immediate` is honoured |
+| `zone` | str | default zone | ✅ |
+| `service` | str | — | ✅ |
+| `port` | str | — | ✅ `<port>[-<port>]/<tcp\|udp\|sctp\|dccp>` |
+| `protocol` | str | — | ✅ |
+| `source` | str | — | ✅ |
+| `interface` | str | — | ✅ |
+| `rich_rule` | str | — | ✅ |
+| `icmp_block` | str | — | ✅ |
+| `masquerade` | bool | — | ✅ as in the brother the value is combined with `state`: it is enabled iff (`state: enabled`) equals the value, so `masquerade: false` with `state: enabled` disables it |
+| `icmp_block_inversion` | bool | — | ✅ same as `masquerade` |
+| `port_forward` | list | — | ⏳ |
+| `forward` | bool | — | ⏳ |
+| `target` | str | — | ⏳ |
+| `timeout` | int | `0` | ⏳ |
+| `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
+
+Removed (not in the brother): `forward_port` (the brother name is `port_forward`, not yet supported).
+
+## Behaviour
+
+- Each layer (permanent, runtime) is queried and changed independently, so `permanent: true, immediate: true` repairs a host where only one of them is set.
+- Query exit codes: `0` = yes, `1` = no, anything else is an **error** and fails the module (an error is never read as "absent").
+- Unless `offline` applies: `firewall-cmd --state` must succeed, else the module fails ("firewalld is not running").
+- `offline: true` and the daemon is not running: `firewall-offline-cmd` is used for queries and changes (`immediate` is dropped). If the daemon is running, `offline` has no effect on the commands used.
+- Queries run without sudo first and are retried with `sudo -n` when refused.
+
+## BREAKING (compared with earlier versions)
+
+- `permanent` now defaults to `false` (was `true`); when `permanent` is not true, `immediate` is enabled (as in the brother), so only the runtime configuration is changed.
+- `state` is required (was `enabled`); `present`/`absent` no longer mean enabled/disabled.
+- `masquerade`/`icmp_block_inversion`: `state` and the value are combined as in the brother (`masquerade: false` + `state: enabled` disables).
+- `forward_port` removed; `timeout`/`target` are rejected instead of being ignored.
+- Runtime changes are made whenever `immediate: true`, also without `permanent` and also when the permanent layer was already fine.
+
+## Examples
 
 ```yaml
-- hosts: all
-  tasks:
-    - name: Allow HTTPS traffic in the default zone
-      bash.firewalld:
-        service: https
-        state: enabled
-
-    - name: Open port 8443/tcp permanently
-      bash.firewalld:
-        port: 8443/tcp
-        state: enabled
-        permanent: true
-        immediate: true
-
-    - name: Block an ICMP type
-      bash.firewalld:
-        icmp_block: echo-request
-        state: enabled
-        zone: public
+- bash.firewalld:
+    service: https
+    zone: public
+    state: enabled
+    permanent: true
+    immediate: true
+- bash.firewalld:
+    port: 8080/tcp
+    state: disabled
+    permanent: true
+- bash.firewalld:
+    masquerade: true
+    state: enabled
+    permanent: true
+- bash.firewalld:        # firewalld not running (image build)
+    service: ssh
+    state: enabled
+    permanent: true
+    offline: true
 ```
-
-### Parameters
-
-#### Zone
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `zone` | str | — | Firewalld zone to manage. Omit for the default zone. |
-
-#### Services & Ports
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `service` | str | — | Service name to add/remove (e.g. `ssh`, `http`, `https`). |
-| `port` | str | — | Port and protocol to add/remove (e.g. `80/tcp`, `5000-5100/udp`). |
-| `protocol` | str | — | Protocol to add/remove (e.g. `igmp`). |
-| `forward_port` | str | — | Port forward rule. Format: `port=<port>:proto=<proto>:toport=<port>` (e.g. `port=80:proto=tcp:toport=8080`). |
-
-#### Sources & Interfaces
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `source` | str | — | Source address or CIDR range to add/remove (e.g. `192.168.1.0/24`). |
-| `interface` | str | — | Network interface to add/remove from the zone (e.g. `eth0`). |
-
-#### Rich Rules & Advanced
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `rich_rule` | str | — | A firewalld rich rule string (e.g. `'rule family="ipv4" source address="10.0.0.0/8" service name="ssh" accept'`). |
-| `masquerade` | bool | — | Enable or disable masquerading for the zone. |
-| `icmp_block` | str | — | ICMP type to block (e.g. `echo-request`, `router-solicitation`). |
-| `icmp_block_inversion` | bool | — | Enable or disable ICMP block inversion (block all types *except* those listed). |
-| `target` | str | — | Zone target: `default`, `ACCEPT`, `DROP`, or `REJECT`. |
-
-#### Timeouts
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `timeout` | int | — | Timeout in seconds for the rule when using non-permanent changes. Only applies when `permanent` is `false`. |
-
-#### Persistence & Lifecycle
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `permanent` | bool | `false` | Whether the change should persist across firewalld reloads. When `true`, writes to the permanent configuration. |
-| `immediate` | bool | `true` | When `permanent` is `true`, also apply the change to the running firewall immediately. Ignored when `permanent` is `false`. |
-| `offline` | bool | `false` | Use `firewall-offline-cmd` instead of `firewall-cmd`. Use when the firewalld daemon is stopped. |
-| `state` | str | `enabled` | `enabled`/`present` to add the item, `disabled`/`absent` to remove it. |
-| `use_sudo` | str/bool | `auto` | Privilege escalation strategy (see **Sudo** section below). |
 
 ## Return values
 
+Real output (firewall-cmd stubbed, nothing configured yet):
+
 ```json
-{
-  "changed": true,
-  "failed": false,
-  "msg": "Firewalld configuration updated successfully",
-  "rc": 0,
-  "results": [
-    "Added service https"
-  ],
-  "invocation": {
-    "module_args": {
-      "service": "https",
-      "state": "enabled",
-      "permanent": false,
-      "immediate": true,
-      "offline": false
-    }
-  }
-}
+{"changed": true,"failed": false,"msg": "Firewalld configuration updated successfully","rc": 0,"results": ["Added service http (permanent)", "Added service http (runtime)"],"invocation": {"module_args": {"state": "enabled","permanent": true,"immediate": true,"offline": false,"service": "http","use_sudo": "auto"}}}
 ```
 
-- `changed` (bool) — whether any change was made
-- `failed` (bool) — whether the operation failed
-- `msg` (str) — human-readable summary
-- `rc` (int) — always 0 at module level (individual command exit codes are captured in `results`/`stderr`)
-- `results` (list) — per-item outcome messages (e.g. `"Added service ssh"`, `"Port 443/tcp already present"`)
-- `stdout` (str) — raw stdout from `firewall-cmd` (when present)
-- `stderr` (str) — raw stderr from `firewall-cmd` (when present)
-- `invocation` (dict) — original module arguments for callback plugins
+## Sudo
 
-## Sudo / Privilege Escalation
-
-This module handles privilege escalation **internally** — it calls `sudo -n` before every `firewall-cmd` command when running as a non-root user. This is the key design difference vs. Ansible's built-in `ansible.posix.firewalld` module:
-
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific firewall commands via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /usr/bin/firewall-cmd *`
-- ✅ **Non-root users** can manage firewalld with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-### `use_sudo` parameter
-
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, bare `firewall-cmd` if running as root |
-| `true` | Always use `sudo -n`, even if already root |
-| `false` | Never use sudo — run `firewall-cmd` directly |
-
-### Example sudoers configuration
+Changes run as `sudo -n firewall-cmd [--zone=Z] [--permanent] --add-…|--remove-…` (`firewall-offline-cmd …` with `offline`). Queries are tried without sudo, then `sudo -n` if polkit refuses.
 
 ```sudo
-# Allow deploy user to manage firewalld without full root access
 deploy ALL=(root) NOPASSWD: /usr/bin/firewall-cmd *
+# offline mode:
+deploy ALL=(root) NOPASSWD: /usr/bin/firewall-offline-cmd *
 ```
 
-### Playbook usage (no become)
+WARNING: `firewall-cmd *` is root-equivalent for networking: it can open any port, add rich rules and (with `--runtime-to-permanent`/`--reload`) change the host firewall completely. Sudoers wildcards cannot restrict it to `--add-service=ssh` safely; use explicit full argv entries if you need less.
 
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Allow SSH
-      bash.firewalld:
-        service: ssh
-        state: enabled
-```
+## Limitations
 
-## Input validation
-
-Inputs are validated before the module touches the host (no sudo, no `firewall-cmd`). A failure returns `failed: true` with a message and exit code 1:
-
-- Unknown parameters: `Unsupported parameter(s): <names>`.
-- `state` must be one of `enabled`, `disabled`, `present`, `absent`.
-- `permanent`, `immediate`, `offline`, `masquerade`, `icmp_block_inversion` must be booleans (`true/false/yes/no`).
-- `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
-- `port` must look like `80/tcp` or `5000-5100/udp` (tcp, udp, sctp, dccp), numbers 1-65535, start not above end.
-- `forward_port` (documented, not implemented) must look like `port=80:proto=tcp:toport=8080[:toaddr=<addr>]`; `target` must be `default`, `ACCEPT`, `DROP` or `REJECT`; `timeout` must be a non-negative integer.
-- `zone` and `interface` must not contain whitespace; values must not contain newlines.
-- At least one of `service`, `port`, `protocol`, `source`, `interface`, `rich_rule`, `masquerade`, `icmp_block`, `icmp_block_inversion` is required.
+- No zone creation/deletion, no `port_forward`, `forward`, `target`, `timeout`.
+- A missing or non-running firewalld fails (except `offline: true` with `permanent: true`). Unlike the brother, a stopped daemon is not detected automatically: `permanent: true` without `offline: true` fails instead of editing the permanent files (see docs/COVERAGE.md, Deliberate deviations).
+- `firewall-cmd --state` is retried with `sudo -n` only when `use_sudo` is `auto` or `true`. The daemon counts as down only for rc 252 or output "not running"; any other failure is reported with its real message.

@@ -105,19 +105,20 @@
           - "'action must be one of:' in neg_action.msg"
         fail_msg: "expected validation failure, got: {{ neg_action }}"
         quiet: true
-    - name: NEG bash.iptables — rejects insert without rule_num
+    - name: NEG bash.iptables — rejects rule_num without action=insert
       bash.iptables:
         chain: BASHMODS_NEG_TEST
         state: present
-        action: insert
+        jump: ACCEPT
+        rule_num: 2
       register: neg_insert
       ignore_errors: true
-    - name: NEG ASSERT — insert without rule_num rejected
+    - name: NEG ASSERT — rule_num without insert rejected
       ansible.builtin.assert:
         that:
           - neg_insert is failed
           - neg_insert is not changed
-          - "'rule_num is required when action=insert' in neg_insert.msg"
+          - "'rule_num is only used with action=insert' in neg_insert.msg"
         fail_msg: "expected validation failure, got: {{ neg_insert }}"
         quiet: true
     - name: NEG bash.iptables — rejects non-integer rule_num
@@ -177,7 +178,7 @@
         that:
           - neg_port is failed
           - neg_port is not changed
-          - "'destination_port must be a port, service name or range' in neg_port.msg"
+          - "'destination_port must be a single port, service name or range' in neg_port.msg"
         fail_msg: "expected validation failure, got: {{ neg_port }}"
         quiet: true
     - name: NEG bash.iptables — rejects out-of-range source_port
@@ -207,7 +208,7 @@
         that:
           - neg_ctstate is failed
           - neg_ctstate is not changed
-          - "'ctstate must be a comma-separated list of:' in neg_ctstate.msg"
+          - "'ctstate must be a list of:' in neg_ctstate.msg"
         fail_msg: "expected validation failure, got: {{ neg_ctstate }}"
         quiet: true
     - name: NEG bash.iptables — rejects bad ip_version
@@ -272,6 +273,35 @@
           - "'to_source requires jump=SNAT' in neg_tosrc.msg"
         fail_msg: "expected validation failure, got: {{ neg_tosrc }}"
         quiet: true
+    - name: NEG bash.iptables — brother option not supported yet
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        state: absent
+        tcp_flags: SYN
+      register: neg_ns
+      ignore_errors: true
+    - name: NEG ASSERT — tcp_flags rejected as not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_ns is failed
+          - neg_ns is not changed
+          - "neg_ns.msg == 'tcp_flags is not supported yet (see docs/COVERAGE.md)'"
+        quiet: true
+    - name: NEG bash.iptables — destination_port rejects comma lists (use destination_ports)
+      bash.iptables:
+        chain: BASHMODS_NEG_TEST
+        protocol: tcp
+        destination_port: "80,443"
+        jump: ACCEPT
+      register: neg_comma
+      ignore_errors: true
+    - name: NEG ASSERT — comma list rejected
+      ansible.builtin.assert:
+        that:
+          - neg_comma is failed
+          - "'destination_ports' in neg_comma.msg"
+        quiet: true
+
     - name: NEG bash.iptables — rejects unknown parameter
       bash.iptables:
         chain: BASHMODS_NEG_TEST
@@ -307,14 +337,49 @@
             state: present
           register: ipt_r2
 
+        - name: bash.iptables — allow established (conntrack) with comment (run1, expect changed)
+          bash.iptables:
+            chain: INPUT
+            ctstate: [ESTABLISHED, RELATED]
+            comment: "{{ test_comment }}"
+            jump: ACCEPT
+          register: ipt_ct1
+
+        - name: bash.iptables — allow established (idempotent)
+          bash.iptables:
+            chain: INPUT
+            ctstate: [ESTABLISHED, RELATED]
+            comment: "{{ test_comment }}"
+            jump: ACCEPT
+          register: ipt_ct2
+
+        - name: Read back the INPUT chain
+          ansible.builtin.shell: PATH="$PATH:/usr/sbin:/sbin" iptables -S INPUT
+          become: true
+          register: ipt_dump
+          changed_when: false
+
         - name: ASSERT — rule added (changed) then idempotent
           ansible.builtin.assert:
             that:
               - ipt_r1 is changed and ipt_r1 is success
               - ipt_r2 is not changed and ipt_r2 is success
+              - ipt_ct1 is changed and ipt_ct1 is success
+              - ipt_ct2 is not changed and ipt_ct2 is success
+              - "ipt_dump.stdout is search('-m conntrack --ctstate (ESTABLISHED,RELATED|RELATED,ESTABLISHED)')"
+              - "ipt_dump.stdout is search('--comment \"?' ~ test_comment)"
             fail_msg: "bash.iptables test failed"
 
       always:
+        - name: CLEANUP — remove conntrack test rule (always)
+          bash.iptables:
+            chain: INPUT
+            ctstate: [ESTABLISHED, RELATED]
+            comment: "{{ test_comment }}"
+            jump: ACCEPT
+            state: absent
+          failed_when: false
+
         - name: CLEANUP — remove test rule (always)
           bash.iptables:
             chain: INPUT

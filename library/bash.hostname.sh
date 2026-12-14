@@ -108,117 +108,96 @@ if [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]; then
 fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
-# Ansible-compatible pure-bash replacement for ansible.builtin.hostname
-# Sets the system hostname persistently and live.
+# ansible-module: bash.hostname
+# description: Sets the system hostname (persistent + live) — pure Bash replacement for
+#   ansible.builtin.hostname. Implements the systemd strategy (hostnamectl); when
+#   hostnamectl is not installed it falls back to `hostname` + /etc/hostname.
+# options:
+#   name:     {required: true, type: str, description: "Hostname (RFC 1123)"}
+#   use:      {type: str, description: "Strategy; only systemd is implemented, other brother values are not supported yet (see docs/COVERAGE.md)"}
+#   use_sudo: {type: str, default: auto, description: "auto (sudo -n when not root), true, false"}
 set -uo pipefail
 
-ARGS_JSON="${ARGS_JSON:-{}}"
-
-# Read an option: first from the Ansible args file (key=value, loaded by the
-# bridge above), then from the legacy ARGS_JSON env var.
-_get() {
-  local key="$1" def="${2:-}" v="" a
-  for a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
-    case "$a" in "$key="*) v="${a#*=}" ;; esac
-  done
-  if [ -z "$v" ] && [ -n "${ARGS_JSON:-}" ]; then
-    v="$(printf '%s' "$ARGS_JSON" | grep -o "\"$key\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -1 | sed -E "s/.*:[[:space:]]*\"//; s/\"$//")" || true
-  fi
-  [ -z "$v" ] && printf '%s' "$def" || printf '%s' "$v"
-}
-
-# ---- Validate input (before any host access) ----
-_fail() {
-  local m="$1"
-  m="${m//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
-  echo "{\"failed\":true,\"msg\":\"$m\"}"
-  exit 1
-}
+CHANGED=false; FAILED=false; MSG=""
+name=""; use=""; use_sudo="auto"; current=""
 
 _jesc() {
-  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
+  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"; [[ "$m" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; m="${m//$_c/\\u00$_x}"; done; }
   printf '%s' "$m"
 }
 
+emit_result() {
+  local use_json=""
+  [ -n "$use" ] && use_json=", \"use\": \"$(_jesc "$use")\""
+  echo "{\"changed\": $CHANGED, \"failed\": $FAILED, \"msg\": \"$(_jesc "$MSG")\", \"name\": \"$(_jesc "$name")\", \"previous\": \"$(_jesc "$current")\", \"invocation\": {\"module_args\": {\"name\": \"$(_jesc "$name")\"$use_json, \"use_sudo\": \"$(_jesc "$use_sudo")\"}}}"
+  [ "$FAILED" = true ] && exit 1
+  exit 0
+}
+_fail() { FAILED=true; MSG="$1"; emit_result; }
+
+# ---- Parse and validate input (before any host access) ----
 _unknown=""
-for _a in "$@"; do
+for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
   case "$_a" in
     *=*) ;;
     *) _unknown+="${_unknown:+, }$_a"; continue ;;
   esac
   case "${_a%%=*}" in
-    name|use_sudo|_ansible_*) ;;
-    use) ;; # accepted, not implemented
+    name) name="${_a#*=}" ;;
+    use) use="${_a#*=}" ;;
+    use_sudo) use_sudo="${_a#*=}" ;;
     *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
   esac
 done
-# Keys of the legacy ARGS_JSON env var (works on single- and multi-line JSON).
-if [ -n "${ARGS_JSON:-}" ]; then
-  while IFS= read -r _k; do
-    case "$_k" in
-      name|use_sudo|use|_ansible_*) ;;
-      *) case ", $_unknown, " in *", $_k, "*) ;; *) _unknown+="${_unknown:+, }$_k" ;; esac ;;
-    esac
-  done < <(printf '%s' "$ARGS_JSON" | tr '\n\r\t' '   ' | grep -oE '"[A-Za-z_][A-Za-z0-9_-]*"[[:space:]]*:' | sed -E 's/^"//; s/"[[:space:]]*:$//')
-fi
-[ -n "$_unknown" ] && _fail "Unsupported parameter(s): $_unknown"
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
 
-name="$(_get name "")"
-[ -z "$name" ] && _fail "name is required"
+[ -n "$name" ] || _fail "name is required"
 _hre='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
 if [ "${#name}" -gt 253 ] || ! [[ "$name" =~ $_hre ]]; then
   _fail "name must be a valid RFC 1123 hostname (letters, digits, hyphens; labels up to 63 chars; up to 253 total); got '$name'"
 fi
-_use="$(_get use both)"
-case "$_use" in
-  systemd|static|transient|pretty|both) ;;
-  *) _fail "use must be one of: systemd, static, transient, pretty, both; got '$_use'" ;;
+case "$use" in
+  ""|systemd) ;;
+  alpine|debian|freebsd|generic|macos|macosx|darwin|openbsd|openrc|redhat|sles|solaris)
+    _fail "use=$use is not supported yet (see docs/COVERAGE.md)" ;;
+  *) _fail "use must be one of: systemd, alpine, debian, freebsd, generic, macos, macosx, darwin, openbsd, openrc, redhat, sles, solaris (only systemd is implemented); got '$use'" ;;
 esac
-_us="${USE_SUDO:-$(_get use_sudo auto)}"
-case "${_us,,}" in
-  auto|true|false|yes|no|0|1) ;; # 0/1 kept for backward compatibility
-  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$_us'" ;;
-esac
-
-# sudo-aware: honour use_sudo. Default 'auto' escalates via sudo -n when the
-# connecting user is non-root (no Ansible become needed — matches rest of repo).
-case "${_us,,}" in
-  no|false|0) USE_SUDO=no ;;
-  yes|true|1) USE_SUDO=yes ;;
-  *)          USE_SUDO=auto ;;
+case "${use_sudo,,}" in
+  auto|true|false) use_sudo="${use_sudo,,}" ;;
+  yes) use_sudo=true ;;
+  no) use_sudo=false ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
 esac
 
+SUDO=""
+if [ "$use_sudo" = true ] || { [ "$use_sudo" = auto ] && [ "$(id -u)" -ne 0 ]; }; then SUDO="sudo -n"; fi
+
+# Runs a privileged command; sets RUN_ERR on failure. Skipped in check mode.
 run() {
-  # Check mode: every run call changes the system, so skip it.
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then return 0; fi
-  if [[ "$USE_SUDO" == "no" ]]; then
-    "$@"
-  elif [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
-    "$@"
-  else
-    if sudo -n true 2>/dev/null; then sudo -n "$@"; else sudo "$@"; fi
-  fi
+  [ "${ANSIBLE_CHECK_MODE:-false}" = true ] && return 0
+  RUN_ERR="$($SUDO "$@" 2>&1 >/dev/null)" || return 1
 }
 
-# Determine current effective hostname across工具.
-current="$(hostnamectl --static 2>/dev/null)"
+# ---- Current hostname (read-only, no sudo) ----
+if command -v hostnamectl >/dev/null 2>&1; then
+  current="$(hostnamectl --static 2>/dev/null)"
+fi
 [ -z "$current" ] && current="$(hostname 2>/dev/null)"
 [ -z "$current" ] && current="$(cat /etc/hostname 2>/dev/null)"
 
-changed=true
 if [ "$current" = "$name" ]; then
-  changed=false
-else
-  if ! run hostnamectl set-hostname "$name" 2>/dev/null; then
-    if ! run hostname "$name" 2>/dev/null; then
-      echo "{\"failed\":true,\"msg\":\"cannot set live hostname (hostnamectl and hostname both failed)\",\"invocation\":{\"args\":{\"name\":\"$name\"}}}"
-      exit 1
-    fi
-  fi
-  if ! { [ "${ANSIBLE_CHECK_MODE:-false}" = true ] || printf '%s\n' "$name" | run tee /etc/hostname >/dev/null; }; then
-    echo "{\"failed\":true,\"msg\":\"cannot write /etc/hostname (permission denied)\",\"invocation\":{\"args\":{\"name\":\"$name\"}}}"
-    exit 1
-  fi
+  MSG="Hostname already set to $name"; emit_result
 fi
 
-echo "{\"changed\":$changed,\"name\":\"$name\",\"previous\":\"$(_jesc "$current")\",\"invocation\":{\"args\":{\"name\":\"$name\"}}}"
+if command -v hostnamectl >/dev/null 2>&1; then
+  # hostnamectl sets the live and the persistent (/etc/hostname) name itself.
+  run hostnamectl set-hostname "$name" || _fail "hostnamectl set-hostname failed: ${RUN_ERR:-no output}"
+else
+  run hostname "$name" || _fail "hostname $name failed: ${RUN_ERR:-no output}"
+  if [ "${ANSIBLE_CHECK_MODE:-false}" != true ]; then
+    RUN_ERR="$(printf '%s\n' "$name" | $SUDO tee /etc/hostname 2>&1 >/dev/null)" || _fail "cannot write /etc/hostname: ${RUN_ERR:-no output}"
+  fi
+fi
+CHANGED=true
+MSG="Hostname changed from '$current' to '$name'"
+emit_result

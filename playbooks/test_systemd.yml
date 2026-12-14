@@ -61,6 +61,32 @@
           - "'scope must be one of:' in neg_scope.msg"
         fail_msg: "expected validation failure, got: {{ neg_scope }}"
         quiet: true
+    - name: NEG bash.systemd — scope=global is not supported yet
+      bash.systemd:
+        name: nonexistent-neg-test.service
+        enabled: true
+        scope: global
+      register: neg_global
+      ignore_errors: true
+    - name: NEG ASSERT — scope=global rejected as not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_global is failed
+          - neg_global is not changed
+          - "neg_global.msg == 'scope=global is not supported yet (see docs/COVERAGE.md)'"
+        quiet: true
+    - name: NEG bash.systemd — removed state value enabled is rejected
+      bash.systemd:
+        name: nonexistent-neg-test.service
+        state: enabled
+      register: neg_state_en
+      ignore_errors: true
+    - name: NEG ASSERT — state=enabled rejected
+      ansible.builtin.assert:
+        that:
+          - neg_state_en is failed
+          - "'state must be one of:' in neg_state_en.msg"
+        quiet: true
     - name: NEG bash.systemd — rejects missing name
       bash.systemd:
         state: started
@@ -179,7 +205,6 @@
       bash.systemd:
         name: "{{ unit_name }}"
         enabled: true
-        state: enabled
         daemon_reload: true
       register: sysd_r1
       when: sys_cmd.rc == 0
@@ -188,7 +213,6 @@
       bash.systemd:
         name: "{{ unit_name }}"
         enabled: true
-        state: enabled
       register: sysd_r2
       when: sys_cmd.rc == 0
 
@@ -204,7 +228,6 @@
       bash.systemd:
         name: "{{ unit_name }}"
         enabled: false
-        state: disabled
         daemon_reload: true
       when: sys_cmd.rc == 0
       failed_when: false

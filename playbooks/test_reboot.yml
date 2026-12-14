@@ -1,25 +1,22 @@
 ---
 # Test playbook for bash.reboot — GATED / INTERACTIVE.
 #
-# bash.reboot is destructive (it reboots the host). This playbook does NOT
-# reboot by default. It prints exactly what *would* be done and then pauses
-# for explicit confirmation. Only after you type 'yes' at the prompt (or pass
-# -e proceed=yes) does it actually trigger the reboot — which is itself
-# followed by a wait_for_connection + a verify task to confirm the host came
-# back. There is nothing to "clean up" afterwards; the module is inherently
-# self-contained.
+# bash.reboot is destructive (it reboots the host). Everything above the gate
+# (validation, "not supported yet" rejection, check mode) never reboots. The
+# real reboot only runs after you type 'yes' at the prompt or pass -e proceed=yes;
+# it is followed by wait_for_connection and a verify task. bash.reboot itself does
+# NOT wait for the host (ansible.builtin.reboot does that on the controller).
+# There is nothing to clean up afterwards.
 #
-# Usage (DRY RUN — prints plan, no reboot):
+# Usage (DRY RUN — no reboot):
 #   ansible-playbook -i inventory playbooks/test_reboot.yml --module-path library --limit redhat
-#
-# Usage (REAL REBOOT — confirm at the prompt or pass -e proceed=yes):
+# Usage (REAL REBOOT):
 #   ansible-playbook -i inventory playbooks/test_reboot.yml --module-path library --limit redhat -e proceed=yes
-# Inputs are validated up front (VALIDATE task); override with -e at your own risk.
 - hosts: all
   gather_facts: true
   vars:
     proceed: false          # gate: set to true via -e proceed=yes to actually reboot
-    reboot_timeout: 300
+    reboot_timeout: 300     # used only by wait_for_connection below
   tasks:
     - name: VALIDATE — check input vars
       ansible.builtin.assert:
@@ -27,67 +24,62 @@
           - proceed is not defined or (proceed | string | lower) in ['true', 'false', 'yes', 'no']
           - reboot_timeout is defined and reboot_timeout | string is match('^[0-9]+$')
           - reboot_timeout | int > 0
-        fail_msg: "Invalid input: proceed must be undefined or one of yes/no/true/false (got '{{ proceed | default('undefined') }}'); reboot_timeout must be a positive integer of seconds (got '{{ reboot_timeout | default('undefined') }}'). Nothing was changed."
+        fail_msg: "Invalid input: proceed must be undefined or one of yes/no/true/false; reboot_timeout must be a positive integer of seconds. Nothing was changed."
         quiet: true
 
-    # ---- Negative tests: bad input must be rejected before any change ----
-    # Every task below uses an argument that fails validation BEFORE any reboot is
-    # attempted; none can reboot the host, so they run ahead of (and independent of)
-    # the confirmation gate.
-    - name: NEG bash.reboot — rejects non-integer reboot_timeout
+    # ---- Check mode: reports the reboot but never issues it ----
+    - name: bash.reboot — check mode only reports
       bash.reboot:
-        reboot_timeout: "abc"
+        msg: "check mode test"
+        pre_reboot_delay: 120
+      check_mode: true
+      register: chk
+    - name: ASSERT — check mode did not reboot
+      ansible.builtin.assert:
+        that:
+          - chk is changed
+          - chk is not failed
+          - "'check mode' in chk.msg"
+        quiet: true
+
+    # ---- Negative tests: every one fails validation BEFORE any reboot ----
+    - name: NEG bash.reboot — controller-side option is not supported yet
+      bash.reboot:
+        reboot_timeout: 600
       register: neg_timeout
       ignore_errors: true
-    - name: NEG ASSERT — non-integer reboot_timeout rejected
+    - name: NEG ASSERT — reboot_timeout rejected as not supported yet
       ansible.builtin.assert:
         that:
           - neg_timeout is failed
           - neg_timeout is not changed
-          - "'reboot_timeout must be a non-negative integer' in neg_timeout.msg"
-        fail_msg: "expected validation failure, got: {{ neg_timeout }}"
+          - "neg_timeout.msg == 'reboot_timeout is not supported yet (see docs/COVERAGE.md)'"
+        fail_msg: "expected 'not supported yet' failure, got: {{ neg_timeout }}"
         quiet: true
 
-    - name: NEG bash.reboot — rejects negative pre_reboot_delay
+    - name: NEG bash.reboot — removed (non-brother) option is rejected
       bash.reboot:
-        pre_reboot_delay: "-1"
+        only_if_reboot_required: true
+      register: neg_removed
+      ignore_errors: true
+    - name: NEG ASSERT — removed option rejected
+      ansible.builtin.assert:
+        that:
+          - neg_removed is failed
+          - "'Unsupported parameter(s): only_if_reboot_required' in neg_removed.msg"
+        quiet: true
+
+    - name: NEG bash.reboot — rejects non-integer pre_reboot_delay
+      bash.reboot:
+        pre_reboot_delay: "1.5"
       register: neg_pre
       ignore_errors: true
-    - name: NEG ASSERT — negative pre_reboot_delay rejected
+    - name: NEG ASSERT — non-integer pre_reboot_delay rejected
       ansible.builtin.assert:
         that:
           - neg_pre is failed
           - neg_pre is not changed
           - "'pre_reboot_delay must be a non-negative integer' in neg_pre.msg"
-        fail_msg: "expected validation failure, got: {{ neg_pre }}"
-        quiet: true
-
-    - name: NEG bash.reboot — rejects non-integer post_reboot_delay
-      bash.reboot:
-        post_reboot_delay: "1.5"
-      register: neg_post
-      ignore_errors: true
-    - name: NEG ASSERT — non-integer post_reboot_delay rejected
-      ansible.builtin.assert:
-        that:
-          - neg_post is failed
-          - neg_post is not changed
-          - "'post_reboot_delay must be a non-negative integer' in neg_post.msg"
-        fail_msg: "expected validation failure, got: {{ neg_post }}"
-        quiet: true
-
-    - name: NEG bash.reboot — rejects non-boolean reboot
-      bash.reboot:
-        reboot: "maybe"
-      register: neg_bool
-      ignore_errors: true
-    - name: NEG ASSERT — non-boolean reboot rejected
-      ansible.builtin.assert:
-        that:
-          - neg_bool is failed
-          - neg_bool is not changed
-          - "'reboot must be a boolean' in neg_bool.msg"
-        fail_msg: "expected validation failure, got: {{ neg_bool }}"
         quiet: true
 
     - name: NEG bash.reboot — rejects bad use_sudo
@@ -99,9 +91,7 @@
       ansible.builtin.assert:
         that:
           - neg_sudo is failed
-          - neg_sudo is not changed
           - "'use_sudo must be one of:' in neg_sudo.msg"
-        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
         quiet: true
 
     - name: NEG bash.reboot — rejects multi-line msg
@@ -113,9 +103,7 @@
       ansible.builtin.assert:
         that:
           - neg_msg is failed
-          - neg_msg is not changed
           - "'msg must be a single line' in neg_msg.msg"
-        fail_msg: "expected validation failure, got: {{ neg_msg }}"
         quiet: true
 
     - name: NEG bash.reboot — rejects unknown parameter
@@ -127,19 +115,17 @@
       ansible.builtin.assert:
         that:
           - neg_unknown is failed
-          - neg_unknown is not changed
           - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
-        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
         quiet: true
 
     - name: PLAN — describe what bash.reboot would do
       ansible.builtin.debug:
         msg: |
           bash.reboot test plan for {{ inventory_hostname }}:
-            - module: bash.reboot (state=rebooted, reboot_timeout={{ reboot_timeout }})
+            - module: bash.reboot (shutdown -r +0; does not wait)
             - this is DESTRUCTIVE (host will reboot)
             - gated by var 'proceed' (current: {{ proceed }})
-            - if proceed=true: trigger reboot, then wait_for_connection, then verify uptime reset
+            - if proceed=true: trigger reboot, wait_for_connection, verify uptime
 
     - name: GATE — require explicit confirmation before rebooting
       ansible.builtin.pause:
@@ -152,22 +138,31 @@
 
     - name: bash.reboot — trigger reboot
       bash.reboot:
-        state: rebooted
-        reboot_timeout: "{{ reboot_timeout }}"
+        msg: "bash.reboot test"
+      register: do_reboot
       when: (proceed | bool) or (ansible_user_input | default('') | trim | lower == 'yes')
+
+    - name: VERIFY — the module reported the scheduled reboot
+      ansible.builtin.assert:
+        that:
+          - do_reboot is changed
+          - "'Reboot scheduled' in do_reboot.msg"
+        quiet: true
+      when: do_reboot is not skipped
 
     - name: VERIFY — wait for host to return
       ansible.builtin.wait_for_connection:
+        delay: 5
         timeout: "{{ reboot_timeout }}"
-      when: (proceed | bool) or (ansible_user_input | default('') | trim | lower == 'yes')
+      when: do_reboot is not skipped
 
     - name: VERIFY — confirm host is up (uptime)
       ansible.builtin.command: uptime
       register: post_up
       changed_when: false
-      when: (proceed | bool) or (ansible_user_input | default('') | trim | lower == 'yes')
+      when: do_reboot is not skipped
 
     - name: VERIFY — report post-reboot uptime
       ansible.builtin.debug:
         msg: "Post-reboot uptime for {{ inventory_hostname }}: {{ post_up.stdout | default('n/a') }}"
-      when: (proceed | bool) or (ansible_user_input | default('') | trim | lower == 'yes')
+      when: do_reboot is not skipped

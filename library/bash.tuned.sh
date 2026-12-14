@@ -109,8 +109,8 @@ fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.tuned
-# description: Manage tuned performance profiles (profile/off/recommend/active) —
-#   pure Bash replacement for community.general.tuned. Works on any RHEL-family
+# description: Manage tuned performance profiles (profile/off/recommend/active).
+#   There is no Ansible equivalent module: this module has its own spec. Works on any
 #   host with tuned-adm installed. Calls sudo -n internally when running as
 #   non-root, respecting fine-grained sudoers policies. No reliance on Ansible's
 #   become.
@@ -132,7 +132,7 @@ ANSIBLE_ARGS=("$@")
 #     type: str
 #     default: "auto"
 #
-# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.args.
+# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.module_args.
 set -uo pipefail
 
 MODULE_NAME="bash.tuned"
@@ -150,27 +150,18 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
-# Detect sudo prefix from use_sudo + EUID. Uses passwordless sudo (-n) to avoid
-# blocking on a password prompt; falls back to plain sudo only when forced.
+# Detect sudo prefix from use_sudo + EUID. Always passwordless sudo (-n).
 detect_sudo() {
   SUDO_PREFIX=""
-  case "$USE_SUDO" in
-    false) SUDO_PREFIX="" ;;
-    true)  SUDO_PREFIX="sudo" ;;
-    auto|*)
-      if [ "$(id -u)" -ne 0 ]; then
-        if command_exists sudo; then
-          if sudo -n true >/dev/null 2>&1; then SUDO_PREFIX="sudo -n"; else SUDO_PREFIX="sudo"; fi
-        else
-          FAILED=true; MSG="Running as non-root but sudo is unavailable. Install sudo or set use_sudo=false."; emit_result
-        fi
-      fi ;;
-  esac
+  if [ "$USE_SUDO" = true ] || { [ "$USE_SUDO" = auto ] && [ "$(id -u)" -ne 0 ]; }; then
+    if command_exists sudo; then SUDO_PREFIX="sudo -n"
+    else FAILED=true; MSG="sudo is required (use_sudo=$USE_SUDO) but not found. Install sudo or set use_sudo=false."; emit_result; fi
+  fi
 }
 
 # Run a command, capturing stdout/stderr and exit code into globals.
@@ -178,7 +169,7 @@ detect_sudo() {
 # command is never an empty-string arg). Callers pass ONLY the real command.
 run_cmd() {
   local args=()
-  [ -n "$SUDO_PREFIX" ] && args+=($SUDO_PREFIX)   # shellcheck disable=SC2086
+  [ "${QUERY:-0}" = 1 ] || { [ -n "$SUDO_PREFIX" ] && args+=($SUDO_PREFIX); }   # queries run without sudo
   args+=("$@")
   set +e
   RUN_STDOUT="$("${args[@]}" 2>&1)"; RUN_RC=$?
@@ -192,7 +183,7 @@ emit_result() {
   out+="\"failed\": $FAILED,"
   out+="\"msg\": $(jq_safe "$MSG")"
   out+=",\"rc\": $RC"
-  out+=",\"invocation\": {\"args\": {"
+  out+=",\"invocation\": {\"module_args\": {"
   out+="\"name\": $(jq_safe "$PROFILE")"
   out+=",\"state\": $(jq_safe "$STATE")"
   out+=",\"use_sudo\": $(jq_safe "$USE_SUDO")"
@@ -256,7 +247,7 @@ fi
 # ---- Resolve target profile ----
 TARGET="$PROFILE"
 if [[ "$STATE" == "recommended" ]]; then
-  run_cmd tuned-adm recommend
+  QUERY=1 run_cmd tuned-adm recommend
   TARGET="$(printf '%s' "$RUN_STDOUT" | tr -d '[:space:]')"
   if [[ -z "$TARGET" ]]; then
     FAILED=true; MSG="tuned-adm recommend returned no profile."; emit_result
@@ -264,12 +255,13 @@ if [[ "$STATE" == "recommended" ]]; then
 fi
 
 # ---- Read current active profile (empty if tuned is off) ----
-run_cmd tuned-adm active
+QUERY=1 run_cmd tuned-adm active
 CURRENT=""
-if [[ $RUN_RC -eq 0 ]]; then
-  CURRENT="${RUN_STDOUT#*: }"      # strip "Current active profile: " prefix
-  CURRENT="$(printf '%s' "$CURRENT" | tr -d '[:space:]')"
-fi
+# Output is "Current active profile: <name>"; when tuned is off it prints
+# "No current active profile." - that must stay empty, not become a profile name.
+case "$RUN_STDOUT" in
+  "Current active profile: "*) CURRENT="$(printf '%s' "${RUN_STDOUT#*: }" | tr -d '[:space:]')" ;;
+esac
 
 # ---- Apply ----
 case "$STATE" in

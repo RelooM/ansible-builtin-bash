@@ -151,7 +151,7 @@ ANSIBLE_ARGS=("$@")
 #     required: false
 #     type: str
 #   password:
-#     description: Encrypted password string
+#     description: Pre-hashed password (crypt string); applied with chpasswd -e, compared with the shadow hash
 #     required: false
 #     type: str
 #   remove:
@@ -178,10 +178,6 @@ ANSIBLE_ARGS=("$@")
 #     description: Skeleton directory for new home
 #     required: false
 #     type: str
-#   uid_range:
-#     description: UID range for system users (e.g., 100-999)
-#     required: false
-#     type: str
 #   force:
 #     description: Force removal even if user is logged in
 #     required: false
@@ -198,6 +194,10 @@ ANSIBLE_ARGS=("$@")
 #     type: str
 #     default: auto
 #     choices: [auto, true, false]
+# Aliases: user (name), createhome (create_home).
+# Not supported yet (fail with a message): authorization, expires, generate_ssh_key, hidden, local,
+# login_class, password_expire_*, password_lock, profile, role, seuser, ssh_key_*, uid_max, uid_min,
+# umask, update_password.
 
 set -euo pipefail
 
@@ -226,16 +226,9 @@ create_home=true
 move_home=false
 non_unique=false
 skeleton=""
-uid_range=""
 force=false
 append=false
 use_sudo="auto"
-
-# ID ranges from /etc/login.defs (defaults if not found)
-SYS_UID_MIN=100
-SYS_UID_MAX=999
-UID_MIN=1000
-UID_MAX=60000
 
 # ---- Helper: JSON-safe string quoting ----
 jq_safe() {
@@ -244,7 +237,7 @@ jq_safe() {
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
   s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
+  s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
 
@@ -314,9 +307,11 @@ emit_result() {
     $first || out+=", "; first=false
     out+="\"comment\": $(jq_safe "$comment")"
   fi
-  # password (log presence, not value)
-  $first || out+=", "; first=false
-  if [ -n "$password" ]; then out+="\"password_set\": true"; else out+="\"password_set\": false"; fi
+  # password (secret: always masked)
+  if [ -n "$password" ]; then
+    $first || out+=", "; first=false
+    out+="\"password\": \"********\""
+  fi
   # remove
   $first || out+=", "; first=false
   if [ "$remove" = true ]; then out+="\"remove\": true"; else out+="\"remove\": false"; fi
@@ -333,11 +328,6 @@ emit_result() {
   if [ -n "$skeleton" ]; then
     $first || out+=", "; first=false
     out+="\"skeleton\": $(jq_safe "$skeleton")"
-  fi
-  # uid_range
-  if [ -n "$uid_range" ]; then
-    $first || out+=", "; first=false
-    out+="\"uid_range\": $(jq_safe "$uid_range")"
   fi
   # force
   $first || out+=", "; first=false
@@ -414,22 +404,6 @@ run_cmd() {
   return 0
 }
 
-# ---- Helper: read-only query (no sudo unless forced) ----
-run_query() {
-  local args=()
-  if [ -n "$SUDO_PREFIX" ]; then
-    # shellcheck disable=SC2086
-    args+=($SUDO_PREFIX)
-  fi
-  args+=("$@")
-
-  set +e
-  "${args[@]}" 2>/dev/null
-  local rc=$?
-  set -e
-  return $rc
-}
-
 # ---- Helper: boolean parsing ----
 bool_true() {
   case "$1" in
@@ -438,60 +412,9 @@ bool_true() {
   esac
 }
 
-# ---- Helper: read ID ranges from /etc/login.defs ----
-get_id_ranges() {
-  local line
-  while IFS= read -r line; do
-    case "$line" in
-      SYS_UID_MIN*)  SYS_UID_MIN=$(echo "$line" | awk '{print $2}') ;;
-      SYS_UID_MAX*)  SYS_UID_MAX=$(echo "$line" | awk '{print $2}') ;;
-      UID_MIN*)      UID_MIN=$(echo "$line" | awk '{print $2}') ;;
-      UID_MAX*)      UID_MAX=$(echo "$line" | awk '{print $2}') ;;
-    esac
-  done < /etc/login.defs
-}
-
-# ---- Helper: check if a uid is in system range ----
-is_system_uid() {
-  local uid_to_check="$1"
-  [ "$uid_to_check" -ge "$SYS_UID_MIN" ] && [ "$uid_to_check" -le "$SYS_UID_MAX" ]
-}
-
-# ---- Helper: resolve uid_range string into min/max (pure string checks) ----
-parse_uid_range() {
-  local range="$1" re='^[0-9]+(-[0-9]+)?$'
-  if ! [[ "$range" =~ $re ]]; then
-    FAILED=true
-    MSG="uid_range must be N-M (e.g. 100-999) or a single number; got '$range'"
-    emit_result
-  fi
-  UID_RANGE_MIN="${range%%-*}"
-  UID_RANGE_MAX="${range##*-}"
-  if [ "${#UID_RANGE_MIN}" -gt 10 ] || [ "${#UID_RANGE_MAX}" -gt 10 ] || \
-     [ "$((10#$UID_RANGE_MIN))" -gt 4294967294 ] || [ "$((10#$UID_RANGE_MAX))" -gt 4294967294 ]; then
-    FAILED=true
-    MSG="uid_range must be between 0 and 4294967294; got '$range'"
-    emit_result
-  fi
-  UID_RANGE_MIN=$((10#$UID_RANGE_MIN)); UID_RANGE_MAX=$((10#$UID_RANGE_MAX))
-  if [ "$UID_RANGE_MIN" -gt "$UID_RANGE_MAX" ]; then
-    FAILED=true
-    MSG="uid_range must be N-M with min <= max; got '$range'"
-    emit_result
-  fi
-}
-
-# ---- Helper: check if current UID is in system range ----
-is_system_uid_current() {
-  local current="$1"
-  local min="${UID_RANGE_MIN:-$SYS_UID_MIN}"
-  local max="${UID_RANGE_MAX:-$SYS_UID_MAX}"
-  [ "$current" -ge "$min" ] && [ "$current" -le "$max" ]
-}
-
 # ---- Helper: get current user info (returns via CURRENT_* globals) ----
 get_current_user() {
-  if run_query getent passwd "$name" >/dev/null 2>&1; then
+  if getent passwd "$name" >/dev/null 2>&1; then
     # Parse: username:password:uid:gid:gecos:home:shell
     local entry
     entry=$(getent passwd "$name")
@@ -513,6 +436,58 @@ get_current_user() {
     CURRENT_GROUPS=""
   fi
 }
+
+# ---- Helpers for idempotence ----
+# GID of a group given by name or number (empty if unknown).
+gid_of() {
+  if [[ "$1" =~ ^[0-9]+$ ]]; then echo "$((10#$1))"; else getent group "$1" 2>/dev/null | cut -d: -f3; fi
+}
+# Group name for a name or number (the input if unknown).
+gname_of() {
+  local n
+  if [[ "$1" =~ ^[0-9]+$ ]]; then n=$(getent group "$1" 2>/dev/null | cut -d: -f1); echo "${n:-$1}"; else echo "$1"; fi
+}
+# Sorted unique lines from the comma/space separated words on stdin.
+norm_set() { tr ', ' '\n\n' | grep . | sort -u; }
+# 0 when the user's current groups already satisfy groups= (append: superset; else exact set, primary group implied).
+groups_match() {
+  local want="" g cur
+  IFS=',' read -r -a _gl2 <<< "$groups"
+  for g in "${_gl2[@]}"; do want+="$(gname_of "$g")"$'\n'; done
+  cur="$(printf '%s\n' "$CURRENT_GROUPS" | norm_set)"
+  if [ "$append" = true ]; then
+    want="$(printf '%s' "$want" | norm_set)"
+    [ -z "$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$cur"))" ]
+  else
+    want="$(printf '%s\n%s\n' "$want" "$CURRENT_PRIMARY_GROUP_NAME" | norm_set)"
+    [ "$want" = "$cur" ]
+  fi
+}
+# Current password hash (reading shadow needs root; empty when unreadable).
+current_hash() { $SUDO_PREFIX getent shadow "$name" 2>/dev/null | cut -d: -f2; }
+# Apply the hash with chpasswd -e (hash goes through stdin, never argv/ps).
+set_password() {
+  if [ "${ANSIBLE_CHECK_MODE:-false}" != true ]; then
+    local err
+    err=$(printf '%s:%s\n' "$name" "$password" | $SUDO_PREFIX chpasswd -e 2>&1 >/dev/null) || {
+      FAILED=true; MSG="Failed to set password for $name: ${err}"; emit_result; }
+  fi
+  RESULTS+=("Set password for $name")
+  CHANGED=true
+}
+
+# ---- Aliases and options not supported yet (see docs/COVERAGE.md) ----
+_args=()
+for _a in "$@"; do
+  case "${_a%%=*}" in
+    user) _a="name=${_a#*=}" ;;
+    createhome) _a="create_home=${_a#*=}" ;;
+    authorization|expires|generate_ssh_key|hidden|local|login_class|password_expire_account_disable|password_expire_max|password_expire_min|password_expire_warn|password_lock|profile|role|seuser|ssh_key_bits|ssh_key_comment|ssh_key_file|ssh_key_passphrase|ssh_key_type|uid_max|uid_min|umask|update_password)
+      FAILED=true; MSG="${_a%%=*} is not supported yet (see docs/COVERAGE.md)"; emit_result ;;
+  esac
+  _args+=("$_a")
+done
+set -- ${_args[@]+"${_args[@]}"}
 
 # ---- Argument parsing ----
 for arg in "$@"; do
@@ -544,7 +519,6 @@ for arg in "$@"; do
     non_unique)
       if bool_true "$val"; then non_unique=true; else non_unique=false; fi ;;
     skeleton)    skeleton="$val" ;;
-    uid_range)   uid_range="$val" ;;
     force)
       if bool_true "$val"; then force=true; else force=false; fi ;;
     append)
@@ -561,7 +535,7 @@ _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo 
 _unknown=""
 for _a in "$@"; do
   case "${_a%%=*}" in
-    name|state|uid|group|groups|home|shell|system|comment|password|remove|create_home|move_home|non_unique|skeleton|uid_range|force|append|use_sudo) ;;
+    name|state|uid|group|groups|home|shell|system|comment|password|remove|create_home|move_home|non_unique|skeleton|force|append|use_sudo) ;;
     *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
   esac
 done
@@ -602,9 +576,6 @@ if [ -n "$uid" ]; then
   _check_id uid "$uid"
   uid=$((10#$uid))
 fi
-if [ -n "$uid_range" ]; then
-  parse_uid_range "$uid_range"
-fi
 if [ "$non_unique" = true ] && [ -z "$uid" ]; then
   _vfail "non_unique requires uid"
 fi
@@ -632,7 +603,7 @@ for _p in home shell skeleton; do
   fi
 done
 [[ "$comment" != *$'\n'* && "$comment" != *:* ]] || _vfail "comment must be a single line without ':'; got '$comment'"
-[[ "$password" != *$'\n'* ]] || _vfail "password must be a single line without newlines; got a multi-line value"
+[[ "$password" != *$'\n'* && "$password" != *:* ]] || _vfail "password must be a single-line crypt hash without ':' (value hidden)"
 
 case "${use_sudo,,}" in
   auto) use_sudo=auto ;;
@@ -640,11 +611,6 @@ case "${use_sudo,,}" in
   false|no) use_sudo=false ;;
   *) _vfail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
 esac
-
-# ---- Host access starts here ----
-if [ -f /etc/login.defs ]; then
-  get_id_ranges
-fi
 
 # ---- Detect sudo ----
 detect_sudo
@@ -662,19 +628,8 @@ case "$state" in
       # System user flag
       [ "$system" = true ] && { CMD+=(-r); }
 
-      # Prevent creating a group with the same name as user (use -N)
-      CMD+=(-N)
-
       # UID
       if [ -n "$uid" ]; then
-        # Validate system range if system=true
-        if [ "$system" = true ]; then
-          if ! is_system_uid_current "$uid"; then
-            FAILED=true
-            MSG="UID $uid is not in the system UID range [${UID_RANGE_MIN:-$SYS_UID_MIN}-${UID_RANGE_MAX:-$SYS_UID_MAX}]"
-            emit_result
-          fi
-        fi
         CMD+=(-u "$uid")
         [ "$non_unique" = true ] && CMD+=(-o)
       fi
@@ -729,13 +684,7 @@ case "$state" in
 
       # Set password if provided
       if [ -n "$password" ]; then
-        run_cmd usermod -p "$password" "$name"
-        if [ "$RC" -ne 0 ]; then
-          FAILED=true
-          MSG="Failed to set password for $name: $STDERR"
-          emit_result
-        fi
-        RESULTS+=("Set password for $name")
+        set_password
       fi
 
     else
@@ -751,7 +700,7 @@ case "$state" in
       fi
 
       # Primary group change
-      if [ -n "$group" ] && [ "$group" != "$CURRENT_PRIMARY_GROUP_NAME" ]; then
+      if [ -n "$group" ] && [ "$(gid_of "$group")" != "$CURRENT_GID" ]; then
         CMD+=(-g "$group")
         did_modify=true
       fi
@@ -776,7 +725,7 @@ case "$state" in
       fi
 
       # Supplementary groups
-      if [ -n "$groups" ]; then
+      if [ -n "$groups" ] && ! groups_match; then
         if [ "$append" = true ]; then
           run_cmd usermod -aG "$groups" "$name"
           if [ "$RC" -ne 0 ]; then
@@ -806,15 +755,8 @@ case "$state" in
       fi
 
       # Password
-      if [ -n "$password" ]; then
-        run_cmd usermod -p "$password" "$name"
-        if [ "$RC" -ne 0 ]; then
-          FAILED=true
-          MSG="Failed to set password for $name: $STDERR"
-          emit_result
-        fi
-        RESULTS+=("Set password for $name")
-        CHANGED=true
+      if [ -n "$password" ] && [ "$(current_hash)" != "$password" ]; then
+        set_password
       fi
 
       if [ "$CHANGED" = false ]; then

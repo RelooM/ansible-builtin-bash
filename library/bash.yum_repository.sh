@@ -108,199 +108,189 @@ if [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]; then
 fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
-# Ansible-compatible pure-bash replacement for ansible.builtin.yum_repository
-# Manages YUM/DNF repository definition files — pure Bash.
+# ansible-module: bash.yum_repository
+# description: Pure-Bash replacement for ansible.builtin.yum_repository. Writes
+#   (state=present) or removes (state=absent) one [section] in
+#   <reposdir>/<file>.repo. Like the brother, the section is rebuilt from the
+#   given parameters (keys sorted, booleans as 1/0); other sections in the same
+#   file are kept, and the file is deleted when its last section is removed.
+#   Writes: temp file created via sudo -n in reposdir, renamed over the target.
+# options: see docs/bash.yum_repository.md
 set -uo pipefail
 
-REPO_DIR="${REPO_DIR:-/etc/yum.repos.d}"
+# Repo keys written verbatim as "key = value": s=string b=bool l=list (newline
+# separated in the file) w=list (space separated).
+declare -A T=(
+  [bandwidth]=s [cost]=s [deltarpm_percentage]=s [include]=s [metadata_expire]=s
+  [metalink]=s [mirrorlist]=s [password]=s [priority]=s [proxy]=s [proxy_password]=s
+  [proxy_username]=s [retries]=s [sslcacert]=s [sslclientcert]=s [sslclientkey]=s
+  [throttle]=s [timeout]=s [username]=s [failovermethod]=s [ip_resolve]=s
+  [countme]=b [enabled]=b [enablegroups]=b [gpgcheck]=b [module_hotfixes]=b
+  [repo_gpgcheck]=b [s3_enabled]=b [skip_if_unavailable]=b [sslverify]=b
+  [baseurl]=l [gpgkey]=l [exclude]=w [includepkgs]=w
+)
+declare -A ALIAS=([excludepkgs]=exclude [ca_cert]=sslcacert [client_cert]=sslclientcert
+  [client_key]=sslclientkey [validate_certs]=sslverify [attr]=attributes)
+NS_OPTS=" attributes group mode owner selevel serole setype seuser unsafe_writes "
+SECRET=" password proxy_password "
 
-ARGS_JSON="${ARGS_JSON:-{}}"
+declare -A P=()   # given repo keys -> value
+name="" description="" have_desc=false file="" reposdir="/etc/yum.repos.d" state="present" use_sudo="auto"
+S="" dest=""
 
-# Read an option: first from the Ansible args file (key=value, loaded by the
-# bridge above), then from the legacy ARGS_JSON env var.
-_get() {
-  local key="$1" def="${2:-}" v="" a
-  for a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
-    case "$a" in "$key="*) v="${a#*=}" ;; esac
-  done
-  if [ -z "$v" ] && [ -n "${ARGS_JSON:-}" ]; then
-    v="$(printf '%s' "$ARGS_JSON" | grep -o "\"$key\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -1 | sed -E "s/.*:[[:space:]]*\"//; s/\"$//")" || true
-  fi
-  [ -z "$v" ] && printf '%s' "$def" || printf '%s' "$v"
+_jstr() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
+  printf '"%s"' "$s"
 }
-
+_emit() {  # _emit <changed> <failed> <msg>
+  local a k v
+  a="\"name\": $(_jstr "$name"), \"state\": $(_jstr "$state"), \"reposdir\": $(_jstr "$reposdir")"
+  [ -z "$file" ] || a+=", \"file\": $(_jstr "$file")"
+  [ "$have_desc" = false ] || a+=", \"description\": $(_jstr "$description")"
+  for k in $(printf '%s\n' "${!P[@]}" | LC_ALL=C sort); do
+    v="${P[$k]}"; [[ "$SECRET" == *" $k "* ]] && v="********"
+    case "${T[$k]}" in b) a+=", \"$k\": $v" ;; *) a+=", \"$k\": $(_jstr "$v")" ;; esac
+  done
+  a+=", \"use_sudo\": $(_jstr "$use_sudo")"
+  printf '{"changed": %s, "failed": %s, "msg": %s, "repo": %s, "state": %s, "dest": %s, "invocation": {"module_args": {%s}}}\n' \
+    "$1" "$2" "$(_jstr "$3")" "$(_jstr "$name")" "$(_jstr "$state")" "$(_jstr "$dest")" "$a"
+  [ "$2" = true ] && exit 1
+  exit 0
+}
+_fail() { _emit false true "$1"; }
 _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
-# ---- Validate input (before any host access) ----
-_jesc() {
-  local m="${1//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
-  printf '%s' "$m"
-}
-_fail() {
-  local m="$1"
-  m="${m//\\/\\\\}"; m="${m//\"/\\\"}"; m="${m//$'\n'/\\n}"; m="${m//$'\r'/\\r}"; m="${m//$'\t'/\\t}"
-  echo "{\"failed\":true,\"msg\":\"$m\"}"
-  exit 1
-}
-
-# Keys the module understands. Only name, description, baseurl, gpgcheck,
-# enabled, state and use_sudo are written to the .repo file; the rest are
-# accepted, not implemented.
-_known_keys=" name repoid state file description baseurl mirrorlist metalink gpgcheck repo_gpgcheck gpgkey sslverify sslcacert sslclientkey sslclientcert exclude includepkgs priority module_hotfixes enabled proxy username password cost timeout async throttle use_sudo "
-_unknown=""
-_seen=()
-for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do _seen+=("${_a%%=*}"); done
-# Keys given through the legacy ARGS_JSON env var (top-level "key": pairs).
-_jre='"([A-Za-z_][A-Za-z0-9_-]*)"[[:space:]]*:'
-_jrest="${ARGS_JSON:-}"
-while [[ "$_jrest" =~ $_jre ]]; do
-  _seen+=("${BASH_REMATCH[1]}")
-  _jrest="${_jrest#*"${BASH_REMATCH[0]}"}"
-done
-for _k in ${_seen[@]+"${_seen[@]}"}; do
-  case "$_known_keys" in
-    *" $_k "*) ;;
-    *) case ", $_unknown, " in *", $_k, "*) ;; *) _unknown+="${_unknown:+, }$_k" ;; esac ;;
+# ---- Parse + validate (before any host access) ----
+_unknown="" _ns="" _err=""
+for arg in "$@"; do
+  case "$arg" in *=*) k="${arg%%=*}"; v="${arg#*=}" ;; *) continue ;; esac
+  [ -z "${ALIAS[$k]:-}" ] || k="${ALIAS[$k]}"
+  case "$k" in
+    name) name="$v" ;;
+    description) description="$v"; have_desc=true ;;
+    file) file="$v" ;;
+    reposdir) reposdir="$v" ;;
+    state) state="$v" ;;
+    use_sudo) use_sudo="$v" ;;
+    *)
+      if [ -n "${T[$k]:-}" ]; then
+        if [ "${T[$k]}" = b ]; then
+          b="$(_norm_bool "$v")"
+          if [ "$b" = INVALID ]; then [ -n "$_err" ] || _err="$k must be a boolean (true/false/yes/no); got '$v'"
+          else P[$k]="$b"; fi
+        else P[$k]="$v"; fi
+      elif [[ "$NS_OPTS" == *" $k "* ]]; then [ -n "$_ns" ] || _ns="$k"
+      else _unknown+="${_unknown:+, }$k"; fi ;;
   esac
 done
 [ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+[ -z "$_ns" ] || _fail "$_ns is not supported yet (see docs/COVERAGE.md)"
+[ -z "$_err" ] || _fail "$_err"
 
-_name="$(_get name "")"
-[ -n "$_name" ] || _fail "name is required"
+[ -n "$name" ] || _fail "name is required"
 _re='^[A-Za-z0-9._:-]+$'
-[[ "$_name" =~ $_re ]] || _fail "name must be a repo id of letters, digits, '.', '_', ':' or '-' without whitespace or '/'; got '$_name'"
-
-_v="$(_get state present)"
-case "$_v" in present|absent) ;; *) _fail "state must be one of: present, absent; got '$_v'" ;; esac
-
-_v="${USE_SUDO:-$(_get use_sudo auto)}"
-case "${_v,,}" in auto|true|false|yes|no|0|1) ;; *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$_v'" ;; esac
-
-for _k in name description baseurl mirrorlist metalink gpgkey exclude includepkgs proxy username password throttle sslcacert sslclientkey sslclientcert file; do
-  _v="$(_get "$_k" "")"
-  case "$_v" in *$'\n'*|*$'\r'*) _fail "$_k must be a single line without newlines" ;; esac
-done
-
-_v="$(_get file "")"
-if [ -n "$_v" ]; then
+[[ "$name" =~ $_re ]] || _fail "name must be a repo id of letters, digits, '.', '_', ':' or '-' without whitespace or '/'; got '$name'"
+case "$state" in present|absent) ;; *) _fail "state must be one of: present, absent; got '$state'" ;; esac
+case "${use_sudo,,}" in
+  auto|true|false) use_sudo="${use_sudo,,}" ;; yes) use_sudo=true ;; no) use_sudo=false ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+esac
+if [ -n "$file" ]; then
   _re='^[A-Za-z0-9._-]+$'
-  [[ "$_v" =~ $_re ]] || _fail "file must be a filename (letters, digits, '.', '_', '-') without path separators or whitespace; got '$_v'"
+  [[ "$file" =~ $_re ]] || _fail "file must be a filename (letters, digits, '.', '_', '-') without path separators or whitespace; got '$file'"
+fi
+[[ "$reposdir" == /* && "$reposdir" != *$'\n'* ]] || _fail "reposdir must be an absolute path; got '$reposdir'"
+for k in description "${!P[@]}"; do
+  if [ "$k" = description ]; then v="$description"; else v="${P[$k]}"; fi
+  case "$v" in *$'\n'*|*$'\r'*) _fail "$k must be a single line without newlines" ;; esac
+done
+case "${P[failovermethod]:-roundrobin}" in roundrobin|priority) ;; *) _fail "failovermethod must be one of: roundrobin, priority; got '${P[failovermethod]}'" ;; esac
+case "${P[ip_resolve]:-4}" in 4|6|IPv4|IPv6|whatever) ;; *) _fail "ip_resolve must be one of: 4, 6, IPv4, IPv6, whatever; got '${P[ip_resolve]}'" ;; esac
+if [ "$state" = present ]; then
+  [ -n "${P[baseurl]:-}${P[mirrorlist]:-}${P[metalink]:-}" ] || _fail "state is present but any of the following are missing: baseurl, mirrorlist, metalink"
+  [ "$have_desc" = true ] || _fail "state is present but all of the following are missing: description"
 fi
 
-for _k in gpgcheck repo_gpgcheck sslverify module_hotfixes enabled async; do
-  _v="$(_get "$_k" "")"
-  if [ -n "$_v" ] && [ "$(_norm_bool "$_v")" = INVALID ]; then
-    _fail "$_k must be a boolean (true/false/yes/no); got '$_v'"
-  fi
-done
-
-for _k in priority cost timeout; do
-  _v="$(_get "$_k" "")"
-  if [ -n "$_v" ]; then
-    _re='^[0-9]+$'
-    [[ "$_v" =~ $_re ]] || _fail "$_k must be a non-negative integer; got '$_v'"
-  fi
-done
-
-_url_re='^(https?|ftp|file)://[^[:space:]]+$'
-for _k in mirrorlist metalink; do
-  _v="$(_get "$_k" "")"
-  if [ -n "$_v" ]; then
-    [[ "$_v" =~ $_url_re ]] || _fail "$_k must be a URL (http, https, ftp or file); got '$_v'"
-  fi
-done
-for _k in baseurl gpgkey; do
-  _v="$(_get "$_k" "")"
-  if [ -n "$_v" ]; then
-    # may be a comma- and/or space-separated list of URLs
-    for _u in ${_v//,/ }; do
-      [[ "$_u" =~ $_url_re ]] || _fail "$_k must be a URL (http, https, ftp or file) or a list of them; got '$_v'"
-    done
-  fi
-done
-
-_v="$(_get proxy "")"
-if [ -n "$_v" ] && [ "$_v" != "_none_" ]; then
-  _re='^[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]]+$'
-  [[ "$_v" =~ $_re ]] || _fail "proxy must be a URL (scheme://host) or _none_; got '$_v'"
-fi
-
-_v="$(_get throttle "")"
-if [ -n "$_v" ]; then
-  _re='^[0-9]+(\.[0-9]+)?[kKmMgG]?$'
-  [[ "$_v" =~ $_re ]] || _fail "throttle must be a number with optional k, M or G suffix (e.g. 1.5M); got '$_v'"
-fi
-
-for _k in sslcacert sslclientkey sslclientcert; do
-  _v="$(_get "$_k" "")"
-  if [ -n "$_v" ] && [[ "$_v" != /* ]]; then
-    _fail "$_k must be an absolute path; got '$_v'"
-  fi
-done
-
-# sudo-aware: honour use_sudo. Default 'auto' escalates via sudo -n when the
-# connecting user is non-root (no Ansible become needed — matches rest of repo).
-case "${USE_SUDO:-$(_get use_sudo auto)}" in
-  no|false|0) USE_SUDO=no ;;
-  yes|true|1) USE_SUDO=yes ;;
-  *)          USE_SUDO=auto ;;
+[ -d "$reposdir" ] || _fail "Repo directory '$reposdir' does not exist."
+dest="$reposdir/${file:-$name}.repo"
+case "$use_sudo" in
+  true) S="sudo -n" ;;
+  auto) [ "$(id -u)" -eq 0 ] || S="sudo -n" ;;
 esac
 
-run() {
-  # Check mode: every run call changes the system, so skip it.
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then return 0; fi
-  if [[ "$USE_SUDO" == "no" ]]; then
-    "$@"
-  elif [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
-    "$@"
-  else
-    if sudo -n true 2>/dev/null; then sudo -n "$@"; else sudo "$@"; fi
-  fi
-}
+W="$(mktemp -d "${TMPDIR:-/tmp}/bash.yum_repository.XXXXXX")" || _fail "cannot create a temp directory"
+trap 'rm -rf "$W"' EXIT
 
-name="$(_get name "")"
-description="$(_get description "$name")"
-baseurl="$(_get baseurl "")"
-gpgcheck="$(_get gpgcheck "1")"
-enabled="$(_get enabled "1")"
-state="$(_get state "present")"
-
-repo_file="$REPO_DIR/$name.repo"
-tmp_file="$(mktemp)"
-
-if [ "$state" = "absent" ]; then
-  if [ -f "$repo_file" ]; then
-    if ! run rm -f "$repo_file"; then
-      echo "{\"failed\":true,\"msg\":\"cannot remove $repo_file (permission denied)\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
-      exit 1
-    fi
-    echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"absent\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
-  else
-    echo "{\"changed\":false,\"repo\":\"$name\",\"state\":\"absent\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
-  fi
-  exit 0
+# ---- New section (keys sorted like the brother; bools 1/0; lists joined) ----
+if [ "$state" = present ]; then
+  P[name]="$description"; T[name]=s
+  {
+    printf '[%s]\n' "$name"
+    for k in $(printf '%s\n' "${!P[@]}" | LC_ALL=C sort); do
+      v="${P[$k]}"
+      case "${T[$k]}" in
+        b) [ "$v" = true ] && v=1 || v=0 ;;
+        l) v="${v//,/$'\n\t'}" ;;
+        w) v="${v//,/ }" ;;
+      esac
+      printf '%s = %s\n' "$k" "$v"
+    done
+  } > "$W/section"
+  unset 'P[name]'
 fi
 
-# Build desired file content (written as the connecting user into a temp file)
-{
-  echo "[$name]"
-  echo "name=$description"
-  [ -n "$baseurl" ] && echo "baseurl=$baseurl"
-  echo "enabled=$enabled"
-  echo "gpgcheck=$gpgcheck"
-} > "$tmp_file"
-
-if [ -f "$repo_file" ] && diff -q "$tmp_file" "$repo_file" >/dev/null 2>&1; then
-  rm -f "$tmp_file"
-  echo "{\"changed\":false,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
-elif [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-  rm -f "$tmp_file"
-  echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+# ---- Current file (repo files are world-readable; sudo cat only if not) ----
+exists=false
+if [ -e "$dest" ]; then
+  exists=true
+  if [ -r "$dest" ]; then cat -- "$dest" > "$W/src" || _fail "cannot read $dest"
+  else $S cat -- "$dest" > "$W/src" 2>"$W/err" || _fail "cannot read $dest: $(cat "$W/err")"; fi
 else
-  if ! ( run mkdir -p "$REPO_DIR" 2>/dev/null && run mv "$tmp_file" "$repo_file" ); then
-    rm -f "$tmp_file"
-    echo "{\"failed\":true,\"msg\":\"cannot write $repo_file (permission denied)\",\"path\":\"$repo_file\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
-    exit 1
-  fi
-  echo "{\"changed\":true,\"repo\":\"$name\",\"state\":\"present\",\"path\":\"$(_jesc "$repo_file")\",\"invocation\":{\"module_args\":{\"name\":\"$name\",\"state\":\"$state\"}}}"
+  : > "$W/src"
 fi
+
+# canon <file>: the [name] section as sorted key=value lines (comments/blank
+# lines dropped, keys lower-cased, continuation lines joined) for comparison.
+canon() {
+  SEC="$name" awk '
+    function trim(s) { gsub(/^[ \t]+|[ \t\r]+$/, "", s); return s }
+    /^\[/ { s = $0; sub(/^\[/, "", s); sub(/\][ \t\r]*$/, "", s); insec = (s == ENVIRON["SEC"]); last = ""; next }
+    !insec || /^[ \t]*$/ || /^[#;]/ { next }
+    /^[ \t]/ && last != "" { val[last] = val[last] "|" trim($0); next }
+    index($0, "=") { k = tolower(trim(substr($0, 1, index($0, "=") - 1))); val[k] = trim(substr($0, index($0, "=") + 1)); last = k }
+    END { for (k in val) print k "=" val[k] }' "$1" | LC_ALL=C sort
+}
+# rest of the file without the [name] section
+SEC="$name" awk '
+  /^\[/ { s = $0; sub(/^\[/, "", s); sub(/\][ \t\r]*$/, "", s); skip = (s == ENVIRON["SEC"]) }
+  !skip' "$W/src" > "$W/rest"
+had_section=false
+grep -qxF "[$name]" "$W/src" && had_section=true
+
+if [ "$state" = present ]; then
+  if [ "$had_section" = true ] && [ "$(canon "$W/src")" = "$(canon "$W/section")" ]; then _emit false false ""; fi
+  { cat "$W/rest"; [ -s "$W/rest" ] && [ -n "$(tail -n 1 "$W/rest")" ] && echo; cat "$W/section"; } > "$W/new"
+  msg="repository $name written to $dest"
+else
+  [ "$had_section" = true ] || _emit false false ""
+  cp "$W/rest" "$W/new"
+  msg="repository $name removed from $dest"
+fi
+[ "${ANSIBLE_CHECK_MODE:-false}" = true ] && _emit true false "$msg"
+
+# ---- Write / remove (as root via sudo -n when non-root) ----
+if ! grep -q '^\[' "$W/new"; then
+  $S rm -f -- "$dest" 2>"$W/err" || _fail "Cannot remove empty repo file $dest: $(cat "$W/err")"
+  _emit true false "$msg"
+fi
+t="$($S mktemp "$reposdir/.${dest##*/}.XXXXXX" 2>"$W/err")" || _fail "cannot create temp file in $reposdir: $(cat "$W/err")"
+_wfail() { $S rm -f -- "$t" 2>/dev/null; _fail "Problems handling file $dest: $1"; }
+if [ "$exists" = true ]; then
+  $S cp -p -- "$dest" "$t" 2>"$W/err" || _wfail "$(cat "$W/err")"
+else
+  $S chmod 0644 -- "$t" 2>"$W/err" || _wfail "$(cat "$W/err")"
+fi
+$S tee -- "$t" < "$W/new" > /dev/null 2>"$W/err" || _wfail "$(cat "$W/err")"
+$S mv -f -- "$t" "$dest" 2>"$W/err" || _wfail "$(cat "$W/err")"
+_emit true false "$msg"

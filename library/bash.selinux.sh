@@ -112,10 +112,9 @@ ANSIBLE_ARGS=("$@")
 # description: Configures SELinux state and policy — pure Bash.
 # options:
 #   policy:
-#     description: The name of the SELinux policy to use.
+#     description: The SELinux policy name. Required unless state=disabled; SELINUXTYPE is only touched when given.
 #     required: false
 #     type: str
-#     default: "targeted"
 #     choices: ["targeted", "minimum", "mls"]
 #   state:
 #     description: The SELinux mode.
@@ -127,12 +126,14 @@ ANSIBLE_ARGS=("$@")
 #     required: false
 #     type: str
 #     default: "/etc/selinux/config"
+#     aliases: [conf, file]
 #   use_sudo:
 #     description: Whether to sudo the operations. 'auto' (default) sudo if not root.
 #     required: false
 #     type: str
 #     default: "auto"
 #     choices: ["auto", true, false]
+# Not supported yet (fail with a message): update_kernel_param.
 
 set -euo pipefail
 
@@ -146,7 +147,7 @@ STDOUT=""
 STDERR=""
 
 # ---- Defaults ----
-policy="targeted"
+policy=""
 state=""
 configfile="/etc/selinux/config"
 use_sudo="auto"
@@ -158,7 +159,7 @@ jq_safe() {
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
   s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
+  s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
 
@@ -187,7 +188,7 @@ emit_result() {
 
   out+=",\"invocation\": {\"module_args\": {"
   out+="\"state\": $(jq_safe "$state")"
-  out+=",\"policy\": $(jq_safe "$policy")"
+  [ -n "$policy" ] && out+=",\"policy\": $(jq_safe "$policy")"
   out+=",\"configfile\": $(jq_safe "$configfile")"
   out+=",\"use_sudo\": $(jq_safe "$use_sudo")"
   out+="}}}"
@@ -240,9 +241,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     state=*) state="${1#*=}" ;;
     policy=*) policy="${1#*=}" ;;
-    configfile=*) configfile="${1#*=}" ;;
+    configfile=*|conf=*|file=*) configfile="${1#*=}" ;;
     use_sudo=*) use_sudo="${1#*=}" ;;
-    booleans=*) ;; # accepted, not implemented (documented in docs/bash.selinux.md)
+    update_kernel_param=*) FAILED=true; MSG="update_kernel_param is not supported yet (see docs/COVERAGE.md)"; emit_result ;;
     *) _unknown+="${_unknown:+, }${1%%=*}" ;;
   esac
   shift
@@ -256,10 +257,12 @@ case "$state" in
   enforcing|permissive|disabled) ;;
   *) FAILED=true; MSG="state must be one of: enforcing, permissive, disabled; got '$state'"; emit_result ;;
 esac
-case "$policy" in
-  targeted|mls|minimum) ;;
-  *) FAILED=true; MSG="policy must be one of: targeted, mls, minimum; got '$policy'"; emit_result ;;
-esac
+if [ -z "$policy" ] && [ "$state" != disabled ]; then
+  FAILED=true; MSG="policy is required if state is not disabled"; emit_result
+fi
+if [ -n "$policy" ] && [[ ! "$policy" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+  FAILED=true; MSG="policy must be a policy name (letters, digits, _ . -); got '$policy'"; emit_result
+fi
 case "$configfile" in
   /*) ;;
   *) FAILED=true; MSG="configfile must be an absolute path; got '$configfile'"; emit_result ;;
@@ -281,19 +284,32 @@ if [ ! -f "$configfile" ]; then
     FAILED=true; MSG="Config file $configfile not found"; emit_result
 fi
 
-current_file_state=$(grep '^SELINUX=' "$configfile" | cut -d= -f2 | tr -d ' ' || echo "unknown")
-current_file_policy=$(grep '^SELINUXTYPE=' "$configfile" | cut -d= -f2 | tr -d ' ' || echo "unknown")
+# Rewrite the file: replace SELINUX= (and SELINUXTYPE= when policy is given), append when missing.
+# The new content is written with "sudo -n tee <configfile>" (no sed -i, fixed argv).
+current_file_state=""; current_file_policy=""
+new_content=""; saw_state=false; saw_policy=false
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    SELINUX=*)
+      [ "$saw_state" = true ] || current_file_state="${line#SELINUX=}"
+      saw_state=true; new_content+="SELINUX=$state"$'\n' ;;
+    SELINUXTYPE=*)
+      [ "$saw_policy" = true ] || current_file_policy="${line#SELINUXTYPE=}"
+      saw_policy=true
+      if [ -n "$policy" ]; then new_content+="SELINUXTYPE=$policy"$'\n'; else new_content+="$line"$'\n'; fi ;;
+    *) new_content+="$line"$'\n' ;;
+  esac
+done < "$configfile"
+current_file_state="${current_file_state//[[:space:]]/}"; current_file_policy="${current_file_policy//[[:space:]]/}"
+[ "$saw_state" = true ] || new_content+="SELINUX=$state"$'\n'
+[ -z "$policy" ] || [ "$saw_policy" = true ] || new_content+="SELINUXTYPE=$policy"$'\n'
 
-if [ "$current_file_state" != "$state" ] || [ "$current_file_policy" != "$policy" ]; then
+if [ "$current_file_state" != "$state" ] || { [ -n "$policy" ] && [ "$current_file_policy" != "$policy" ]; }; then
     CHANGED=true
-    # Use sed to update the file via sudo
-    run_cmd sed -i "s/^SELINUX=.*/SELINUX=$state/" "$configfile"
-    if [ "$RC" -ne 0 ]; then FAILED=true; MSG="Failed to update SELINUX in $configfile: $STDERR"; emit_result; fi
-    
-    run_cmd sed -i "s/^SELINUXTYPE=.*/SELINUXTYPE=$policy/" "$configfile"
-    if [ "$RC" -ne 0 ]; then FAILED=true; MSG="Failed to update SELINUXTYPE in $configfile: $STDERR"; emit_result; fi
-    
-    RESULTS+=("Updated $configfile: SELINUX=$state, SELINUXTYPE=$policy")
+    run_cmd tee "$configfile" <<< "${new_content%$'\n'}"
+    STDOUT=""   # tee echoes the file; do not return it
+    if [ "$RC" -ne 0 ]; then FAILED=true; MSG="Failed to update $configfile: $STDERR"; emit_result; fi
+    RESULTS+=("Updated $configfile: SELINUX=$state${policy:+, SELINUXTYPE=$policy}")
 fi
 
 # 2. Handle runtime state (cannot set to 'disabled' at runtime if not already)
