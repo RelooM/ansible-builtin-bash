@@ -91,19 +91,31 @@
           - "'enabled must be a boolean' in neg_bool.msg"
         fail_msg: "expected validation failure, got: {{ neg_bool }}"
         quiet: true
-    - name: NEG bash.service — rejects non-boolean daemon_reload
+    - name: NEG bash.service — brother option not supported yet
       bash.service:
         name: nonexistent-neg-test
-        daemon_reload: maybe
-      register: neg_dr
+        state: started
+        runlevel: default
+      register: neg_rl
       ignore_errors: true
-    - name: NEG ASSERT — non-boolean daemon_reload rejected
+    - name: NEG ASSERT — runlevel rejected as not supported yet
       ansible.builtin.assert:
         that:
-          - neg_dr is failed
-          - neg_dr is not changed
-          - "'daemon_reload must be a boolean' in neg_dr.msg"
-        fail_msg: "expected validation failure, got: {{ neg_dr }}"
+          - neg_rl is failed
+          - neg_rl is not changed
+          - "neg_rl.msg == 'runlevel is not supported yet (see docs/COVERAGE.md)'"
+        quiet: true
+    - name: NEG bash.service — removed state alias is rejected
+      bash.service:
+        name: nonexistent-neg-test
+        state: restart
+      register: neg_alias
+      ignore_errors: true
+    - name: NEG ASSERT — state=restart rejected
+      ansible.builtin.assert:
+        that:
+          - neg_alias is failed
+          - "'state must be one of: started, stopped, restarted, reloaded' in neg_alias.msg"
         quiet: true
     - name: NEG bash.service — rejects no action requested
       bash.service:
@@ -115,7 +127,7 @@
         that:
           - neg_none is failed
           - neg_none is not changed
-          - "'one of state, enabled, daemon_reload is required' in neg_none.msg"
+          - "'one of state, enabled is required' in neg_none.msg"
         fail_msg: "expected validation failure, got: {{ neg_none }}"
         quiet: true
     - name: NEG bash.service — rejects whitespace in name

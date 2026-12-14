@@ -1,7 +1,9 @@
 ---
-# Test playbook for bash.apt — covers update_cache, install (single +
-# multiple), idempotency, latest, absent + idempotent absent, and a
-# non-failing autoremove (debian/ubuntu only).
+# Test playbook for bash.apt — covers update_cache + cache_valid_time, install
+# (single + multiple + pkg=version), idempotency, state=latest (installs a
+# missing package), only_upgrade, upgrade=no, absent + idempotent absent, a
+# standalone autoremove check and the "not supported yet" rejections
+# (debian/ubuntu only).
 # Self-reverts: removes the installed test package in a block/always.
 #
 # NOTE: curl is a hard dependency of bash.get_url / bash.rpm_key, so it is
@@ -50,7 +52,7 @@
         that:
           - neg_1 is failed
           - neg_1 is not changed
-          - "'one of name, deb, update_cache, upgrade is required' in neg_1.msg"
+          - "'one of name, deb, update_cache, upgrade, autoremove is required' in neg_1.msg"
         fail_msg: "expected validation failure, got: {{ neg_1 }}"
         quiet: true
     - name: NEG bash.apt — rejects bad boolean
@@ -122,6 +124,34 @@
         fail_msg: "expected validation failure, got: {{ neg_6 }}"
         quiet: true
 
+    - name: NEG bash.apt — rejects option that is not supported yet
+      bash.apt:
+        name: nonexistent-neg-test
+        policy_rc_d: 101
+      register: neg_7
+      ignore_errors: true
+    - name: NEG ASSERT — policy_rc_d is not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_7 is failed
+          - neg_7 is not changed
+          - neg_7.msg == 'policy_rc_d is not supported yet (see docs/COVERAGE.md)'
+        fail_msg: "expected 'not supported yet' failure, got: {{ neg_7 }}"
+        quiet: true
+    - name: NEG bash.apt — rejects state=build-dep (not supported yet)
+      bash.apt:
+        name: nonexistent-neg-test
+        state: build-dep
+      register: neg_8
+      ignore_errors: true
+    - name: NEG ASSERT — state=build-dep is not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_8 is failed
+          - neg_8.msg == 'state=build-dep is not supported yet (see docs/COVERAGE.md)'
+        fail_msg: "expected 'not supported yet' failure, got: {{ neg_8 }}"
+        quiet: true
+
     - name: BASELINE — ensure test package is absent (clean start)
       bash.apt:
         name: "{{ test_pkg }}"
@@ -155,11 +185,42 @@
             state: present
           register: apt_multi
 
-        - name: bash.apt — upgrade {{ test_pkg }} to latest
+        - name: bash.apt — state=latest is idempotent when already newest
           bash.apt:
             name: "{{ test_pkg }}"
             state: latest
           register: apt_latest
+
+        - name: bash.apt — read installed version of {{ test_pkg }}
+          ansible.builtin.command: dpkg-query -W -f='${Version}' {{ test_pkg }}
+          register: apt_ver
+          changed_when: false
+
+        - name: bash.apt — pkg=version already installed (idempotent, was always changed)
+          bash.apt:
+            name: "{{ test_pkg }}={{ apt_ver.stdout }}"
+            state: present
+          register: apt_pinned
+
+        - name: bash.apt — cache_valid_time with a fresh cache does not refresh again
+          bash.apt:
+            update_cache: true
+            cache_valid_time: 86400
+          register: apt_fresh
+
+        - name: bash.apt — only_upgrade + lock_timeout + upgrade=no are accepted
+          bash.apt:
+            name: "{{ test_pkg }}"
+            only_upgrade: true
+            lock_timeout: 30
+            upgrade: "no"
+          register: apt_onlyup
+
+        - name: bash.apt — standalone autoremove runs (check mode, nothing is removed)
+          bash.apt:
+            autoremove: true
+          check_mode: true
+          register: apt_auto
 
         - name: bash.apt — remove {{ test_pkg }} (run1, expect changed)
           bash.apt:
@@ -173,6 +234,17 @@
             state: absent
           register: apt_wget_rm2
 
+        - name: bash.apt — state=latest installs a missing package (was a no-op)
+          bash.apt:
+            name: "{{ test_pkg }}"
+            state: latest
+          register: apt_latest_new
+
+        - name: bash.apt — remove {{ test_pkg }} again after state=latest
+          bash.apt:
+            name: "{{ test_pkg }}"
+            state: absent
+
         - name: ASSERT — changed on first install, idempotent on re-run, no failures
           ansible.builtin.assert:
             that:
@@ -180,9 +252,14 @@
               - apt_r1 is changed and apt_r1 is success
               - apt_r2 is not changed and apt_r2 is success
               - apt_multi is success
-              - apt_latest is success
+              - apt_latest is success and apt_latest is not changed
+              - apt_pinned is success and apt_pinned is not changed
+              - apt_fresh is success and not apt_fresh.cache_updated
+              - apt_onlyup is success and apt_onlyup is not changed
+              - apt_auto is success
               - apt_wget_rm is changed and apt_wget_rm is success
               - apt_wget_rm2 is not changed and apt_wget_rm2 is success
+              - apt_latest_new is changed and apt_latest_new is success
             fail_msg: "bash.apt test failed — see registered results above"
 
       always:

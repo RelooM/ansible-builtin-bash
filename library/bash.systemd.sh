@@ -110,7 +110,7 @@ ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.systemd
 # description: Manages systemd units — pure Bash replacement for ansible.builtin.systemd_service.
-# Supports idempotent service lifecycle: start/stop/restart/reload/enable/disable/mask/unmask.
+# Lifecycle via state (started/stopped/restarted/reloaded) plus enabled, masked and daemon_reload.
 # Handles privilege escalation internally via sudo -n — no Ansible become required.
 # auto-detects non-root → prefixes sudo -n for commands needing it.
 #
@@ -127,10 +127,6 @@ ANSIBLE_ARGS=("$@")
 #     - stopped
 #     - restarted
 #     - reloaded
-#     - enabled
-#     - disabled
-#     - masked
-#     - unmasked
 #   type: str
 # enabled:
 #   description: Whether unit should start at boot.
@@ -146,7 +142,7 @@ ANSIBLE_ARGS=("$@")
 #   required: false
 #   type: bool
 # scope:
-#   description: Scope of the unit (system or user).
+#   description: Scope of the unit (system or user; global is not supported yet (see docs/COVERAGE.md)).
 #   required: false
 #   default: system
 #   choices: [system, user]
@@ -157,7 +153,7 @@ ANSIBLE_ARGS=("$@")
 #   default: false
 #   type: bool
 # force:
-#   description: Force stop/disable if unit is running.
+#   description: Pass --force to systemctl (overwrites existing symlinks on enable/mask).
 #   required: false
 #   default: false
 #   type: bool
@@ -222,9 +218,9 @@ emit_result() {
     # Include invocation info for debugging
     out+=",\"invocation\": {\"module_args\": {\"name\": $(jq_safe "$name")"
     [ -n "$state" ] && out+=", \"state\": $(jq_safe "$state")"
-    [ -n "$enabled" ] && out+=", \"enabled\": $(jq_safe "$enabled")"
+    [ -n "$enabled" ] && out+=", \"enabled\": $(jq_bool "$enabled")"
     out+=", \"daemon_reload\": $(jq_bool "$daemon_reload")"
-    [ -n "$masked" ] && out+=", \"masked\": $(jq_safe "$masked")"
+    [ -n "$masked" ] && out+=", \"masked\": $(jq_bool "$masked")"
     out+=", \"scope\": $(jq_safe "$scope")"
     out+=", \"no_block\": $(jq_bool "$no_block")"
     out+=", \"force\": $(jq_bool "$force")"
@@ -245,7 +241,7 @@ jq_safe() {
     # Escape backslashes, newlines, tabs, and double-quotes
     s="${s//\\/\\\\}"
     s="${s//$'\n'/\\n}"
-    s="${s//$'\t'/\\t}"
+    s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
     s="${s//$'\r'/\\r}"
     s="${s//\"/\\\"}"
     printf '"%s"' "$s"
@@ -261,6 +257,8 @@ command_exists() {
 # ---- Helper: detect sudo prefix based on use_sudo param and EUID ----
 detect_sudo() {
     SUDO_PREFIX=""
+    # The user manager belongs to the calling user: never escalate for scope=user.
+    [ "$scope" = "user" ] && return 0
     if [ "$use_sudo" = "auto" ]; then
         if [ "$(id -u)" -ne 0 ]; then
             if command_exists sudo; then
@@ -315,13 +313,9 @@ run_systemctl() {
         systemctl_args+=("--no-block")
     fi
 
-    # Force flag (primarily for stop/disable)
+    # Same as ansible.builtin.systemd_service: --force on every systemctl call.
     if [ "$force" = true ]; then
-        case "$cmd" in
-            stop|disable)
-                systemctl_args+=("--force")
-                ;;
-        esac
+        systemctl_args+=("--force")
     fi
 
     systemctl_args+=("$cmd")
@@ -352,11 +346,7 @@ run_systemctl_query() {
 
     local query_args=()
 
-    # Only use sudo for queries if we need it (read-only, but sometimes needs elevated access)
-    if [ -n "$SUDO_PREFIX" ]; then
-        query_args+=($SUDO_PREFIX)
-    fi
-
+    # Read-only queries never need root: no sudo.
     query_args+=("systemctl")
 
     # Add scope if not system
@@ -408,7 +398,7 @@ for arg in "$@"; do
     esac
 
     case "$key" in
-        name)
+        name|service|unit)
             name="$val"
             ;;
         state)
@@ -417,7 +407,7 @@ for arg in "$@"; do
         enabled)
             enabled="$val"
             ;;
-        daemon_reload)
+        daemon_reload|daemon-reload)
             daemon_reload="$val"
             ;;
         masked)
@@ -444,7 +434,8 @@ _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo 
 _unknown=""
 for _a in "$@"; do
     case "${_a%%=*}" in
-        name|state|enabled|daemon_reload|masked|scope|no_block|force|use_sudo) ;;
+        name|service|unit|state|enabled|daemon_reload|daemon-reload|masked|scope|no_block|force|use_sudo) ;;
+        daemon_reexec|daemon-reexec) FAILED=true; MSG="daemon_reexec is not supported yet (see docs/COVERAGE.md)"; emit_result ;;
         *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
     esac
 done
@@ -480,6 +471,7 @@ esac
 
 case "$scope" in
     system|user) ;;
+    global) FAILED=true; MSG="scope=global is not supported yet (see docs/COVERAGE.md)"; emit_result ;;
     *)
         FAILED=true
         MSG="scope must be one of: system, user; got '$scope'"
@@ -488,10 +480,10 @@ case "$scope" in
 esac
 
 case "$state" in
-    ""|started|stopped|restarted|reloaded|enabled|disabled|masked|unmasked) ;;
+    ""|started|stopped|restarted|reloaded) ;;
     *)
         FAILED=true
-        MSG="state must be one of: started, stopped, restarted, reloaded, enabled, disabled, masked, unmasked; got '$state'"
+        MSG="state must be one of: started, stopped, restarted, reloaded; got '$state'"
         emit_result
         ;;
 esac
@@ -610,7 +602,10 @@ fi
 case "$state" in
     started|restarted|reloaded)
         if ! is_active; then
-            state="started"  # Force start if not running, regardless of requested restart/reload
+            state="started"  # not running: start (also for restart/reload, as the brother module does)
+        elif [ "$state" = started ]; then
+            state=""
+            RESULTS+=("unit already started — no change")
         fi
         ;;
     stopped)

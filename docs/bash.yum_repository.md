@@ -1,174 +1,135 @@
-# bash.yum_repository.sh — Bash YUM Repository Module (callable as `bash.yum_repository:`)
+# bash.yum_repository — pure-Bash `ansible.builtin.yum_repository` (callable as `bash.yum_repository:`)
 
-## Overview
+Manages one repository section in `<reposdir>/<file>.repo` for yum/dnf. As in the brother, the section is rebuilt from the given parameters: keys are sorted, booleans are written as `1`/`0`, and keys you do not pass are not written. Other sections in the same file are kept, and the file is deleted when its last section is removed. Needs `bash`, `awk` and coreutils.
 
-A pure Bash replacement for `ansible.builtin.yum_repository` — callable as **`bash.yum_repository:`** in Ansible playbooks. Manages `.repo` files in `/etc/yum.repos.d/` for yum/dnf-based distributions (RHEL, CentOS, Fedora, Rocky, Alma). Designed for environments with fine-grained sudo policies. Supports all standard repo parameters including GPG, SSL, proxy, and priority settings.
+## Examples
 
-## Usage
+Exercised by `playbooks/test_yum_repository.yml` or the harness.
 
 ```yaml
-- hosts: all
-  tasks:
-    - name: Add EPEL repository
-      bash.yum_repository:
-        name: epel
-        description: Extra Packages for Enterprise Linux
-        baseurl: https://dl.fedoraproject.org/pub/epel/9/Everything/$basearch/
-        gpgcheck: true
-        gpgkey: https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
-        enabled: true
+- name: Add EPEL
+  bash.yum_repository:
+    name: epel
+    description: EPEL 9
+    baseurl: https://dl.fedoraproject.org/pub/epel/9/Everything/$basearch/
+    gpgcheck: true
+    gpgkey: https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
 
-    - name: Disable a repository
-      bash.yum_repository:
-        name: debuginfo
-        enabled: false
+- name: Two repos in one file (file = name without .repo)
+  bash.yum_repository:
+    name: bashmods-test-b
+    description: b
+    mirrorlist: http://mirrors.example.invalid/list
+    file: bashmods-test-multi
 
-    - name: Remove a repository
-      bash.yum_repository:
-        name: old-repo
-        state: absent
+- name: Remove one repo (the file is deleted when it has no sections left)
+  bash.yum_repository:
+    name: bashmods-test-b
+    file: bashmods-test-multi
+    state: absent
 ```
 
-### Core
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `name` / `repoid` | str | — | Repository ID (required). Used as the filename base and `[section]` name in the `.repo` file. |
-| `state` | str | `present` | `present` (create/update) or `absent` (remove the `.repo` file). |
-| `file` | str | — | Custom `.repo` filename (without extension). Defaults to `name` parameter. Useful when multiple repo IDs share one file. |
+The first example writes `/etc/yum.repos.d/epel.repo` (real output, mode `0644`, owner root):
 
-### Source URLs
-| Parameter | Type | Description |
-|---|---|---|
-| `description` | str | Human-readable description (`name=` field in the `.repo` file). |
-| `baseurl` | str | Base URL for the repository (supports `$releasever` and `$basearch` variables). |
-| `mirrorlist` | str | URL to a mirror list file. |
-| `metalink` | str | URL to a metalink descriptor. |
+```ini
+[epel]
+baseurl = https://dl.fedoraproject.org/pub/epel/9/Everything/$basearch/
+gpgcheck = 1
+gpgkey = https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
+name = EPEL 9
+```
 
-### GPG & Security
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `gpgcheck` | bool | `true` | Enable GPG signature checking for packages from this repo. |
-| `gpgkey` | str | — | URL(s) to GPG key(s) for this repository. |
-| `sslverify` | bool | `true` | Verify SSL certificates when connecting to this repo. |
-| `sslcacert` | str | — | Path to the directory or file containing the certificate authorities. |
-| `sslclientkey` | str | — | Path to the SSL client key for certificate authentication. |
-| `sslclientcert` | str | — | Path to the SSL client certificate. |
+## Parameters
 
-### Filtering & Priority
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `exclude` | list | — | List of packages to exclude from this repository. |
-| `includepkgs` | list | — | List of only these packages to pull from this repository. |
-| `priority` | int | — | Priority of this repository (lower = preferred). Only effective with `yum-plugin-priorities` or `dnf-plugins-core`. |
-| `module_hotfixes` | bool | — | If `true`, mark this repo as a module hotfix source (dnf module streams). |
+Every option of `ansible.builtin.yum_repository`. Options marked ⏳ are rejected with `<option> is not supported yet (see docs/COVERAGE.md)`. Repo keys have no default: they are written only when given.
 
-### Connectivity
-| Parameter | Type | Default | Description |
+| Name | Type | Default | Status |
 |---|---|---|---|
-| `enabled` | bool | `true` | Whether this repository is enabled. |
-| `proxy` | str | — | URL to a proxy server for this repo (`http://` or `socks://`). Set to `_none_` to disable proxying. |
-| `username` | str | — | Username for HTTP basic auth against this repo. |
-| `password` | str | — | Password for HTTP basic auth against this repo. |
-| `cost` | int | — | Relative cost/weight of this repo (lower = preferred). Used by the `cost` plugin. |
-| `timeout` | int | — | Network timeout in seconds for this repository. |
-| `async` | bool | — | Allow asynchronous downloads for this repo. |
-| `throttle` | str | — | Bandwidth throttle for this repo (e.g. `1.5M` for 1.5 MB/s). |
+| `name` | str | — (required) | ✅ supported (repo id and `[section]`) |
+| `description` | str | — | ✅ supported (written as `name = …`; required for `state=present`) |
+| `baseurl` | list | — | ✅ supported (several URLs become continuation lines) |
+| `mirrorlist`, `metalink` | str | — | ✅ supported (`present` needs one of `baseurl`, `mirrorlist`, `metalink`) |
+| `file` | str | `<name>` | ✅ supported |
+| `reposdir` | path | `/etc/yum.repos.d` | ✅ supported (must exist) |
+| `state` | str | `present` | ✅ supported (`present`, `absent`) |
+| `enabled`, `gpgcheck`, `repo_gpgcheck`, `countme`, `enablegroups`, `module_hotfixes`, `s3_enabled`, `skip_if_unavailable` | bool | — | ✅ supported |
+| `sslverify` (alias `validate_certs`) | bool | — | ✅ supported |
+| `gpgkey` | list | — | ✅ supported |
+| `exclude` (alias `excludepkgs`), `includepkgs` | list | — | ✅ supported (space separated in the file) |
+| `bandwidth`, `cost`, `deltarpm_percentage`, `include`, `metadata_expire`, `priority`, `retries`, `throttle`, `timeout` | str | — | ✅ supported (written verbatim) |
+| `failovermethod` | str | — | ✅ supported (`roundrobin`, `priority`) |
+| `ip_resolve` | str | — | ✅ supported (`4`, `6`, `IPv4`, `IPv6`, `whatever`) |
+| `proxy`, `proxy_username`, `username` | str | — | ✅ supported |
+| `password`, `proxy_password` | str | — | ✅ supported (written to the file; masked as `********` in the output) |
+| `sslcacert` (alias `ca_cert`), `sslclientcert` (alias `client_cert`), `sslclientkey` (alias `client_key`) | str | — | ✅ supported |
+| `mode`, `owner`, `group`, `attributes` (alias `attr`), `selevel`, `serole`, `setype`, `seuser`, `unsafe_writes` | — | — | ⏳ not supported yet (new files are `0644` root:root, existing files keep mode/owner) |
+| `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` when not root; `true` = always; `false` = never |
 
-### Privilege Escalation
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `use_sudo` | str/bool | `auto` | `auto` (auto-detect), `true` (always sudo), `false` (never sudo). |
+`state=present` reports `changed: false` when the existing section has the same keys and values. The comparison ignores key order, spacing around `=` and comments.
 
 ## Return values
+
+Real output of the EPEL example (with `reposdir` pointing to a scratch dir):
 
 ```json
 {
   "changed": true,
   "failed": false,
-  "msg": "Repository 'epel' added to /etc/yum.repos.d/epel.repo",
-  "rc": 0,
-  "results": [],
-  "repo_file": "/etc/yum.repos.d/epel.repo",
-  "repo_id": "epel",
+  "msg": "repository epel written to /tmp/demo/epel.repo",
+  "repo": "epel",
+  "state": "present",
+  "dest": "/tmp/demo/epel.repo",
   "invocation": {
     "module_args": {
       "name": "epel",
-      "description": "Extra Packages for Enterprise Linux",
+      "state": "present",
+      "reposdir": "/tmp/demo",
+      "description": "EPEL 9",
       "baseurl": "https://dl.fedoraproject.org/pub/epel/9/Everything/$basearch/",
       "gpgcheck": true,
-      "enabled": true,
-      "state": "present"
+      "gpgkey": "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9",
+      "use_sudo": "false"
     }
   }
 }
 ```
 
-Return values:
-- `changed` (bool) — whether any change occurred
-- `failed` (bool) — whether the operation failed
-- `msg` (str) — human-readable summary
-- `rc` (int) — always 0 (module exit code; errors are reported via `failed`)
-- `results` (list) — informational messages (empty for repo operations)
-- `repo_file` (str) — full path to the `.repo` file that was created/removed
-- `repo_id` (str) — repository ID that was managed
-- `stdout` (str) — raw stdout from underlying commands (when present)
-- `stderr` (str) — raw stderr from underlying commands (when present)
-- `invocation` (dict) — original module arguments for callback plugins
+On failure `failed: true` with `msg` and exit code 1.
 
-## Sudo / Privilege Escalation
+## Sudo
 
-This module handles privilege escalation **internally** — it calls `sudo -n` before file operations in `/etc/yum.repos.d/` when running as a non-root user. This is the key design difference vs. Ansible's built-in `yum_repository` module:
+With `use_sudo: auto` and a non-root user, these commands run as root (`<d>` = `reposdir`, `<f>` = `<file>.repo`). Reading the repo file needs no sudo unless it is unreadable.
 
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific file writes via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /usr/bin/cp /tmp/*.repo /etc/yum.repos.d/`
-- ✅ **Non-root users** can manage repositories with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-### `use_sudo` parameter
-
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, runs directly if running as root |
-| `true` | Always use `sudo -n`, even if already root |
-| `false` | Never use sudo — run file operations directly (requires write access to `/etc/yum.repos.d/`) |
-
-### Example sudoers configuration
+```
+sudo -n cat -- <d>/<f>                         # only if not readable
+sudo -n mktemp <d>/.<f>.XXXXXX
+sudo -n cp -p -- <d>/<f> <d>/.<f>.XXXXXX       # existing file
+sudo -n chmod 0644 -- <d>/.<f>.XXXXXX          # new file
+sudo -n tee -- <d>/.<f>.XXXXXX
+sudo -n mv -f -- <d>/.<f>.XXXXXX <d>/<f>
+sudo -n rm -f -- <d>/<f>                       # last section removed
+sudo -n rm -f -- <d>/.<f>.XXXXXX               # cleanup after a failed write
+```
 
 ```sudo
-# Allow deploy user to manage yum repos without full root access
-deploy ALL=(root) NOPASSWD: /usr/bin/cp /tmp/yum-repo-*.conf /etc/yum.repos.d/*.repo, /usr/bin/rm /etc/yum.repos.d/*.repo, /usr/bin/chmod 644 /etc/yum.repos.d/*.repo
+deploy ALL=(root) NOPASSWD: /usr/bin/mktemp /etc/yum.repos.d/.*.repo.XXXXXX, \
+  /usr/bin/cp -p -- /etc/yum.repos.d/*, /usr/bin/chmod 0644 -- /etc/yum.repos.d/*, \
+  /usr/bin/tee -- /etc/yum.repos.d/*, /usr/bin/mv -f -- /etc/yum.repos.d/*, \
+  /usr/bin/rm -f -- /etc/yum.repos.d/*
 ```
 
-### Playbook usage (no become)
+> ⚠ **Root-equivalent.** Wildcards in sudoers also match spaces and extra arguments (`tee -- /etc/yum.repos.d/x /etc/shadow`), so these rules allow writing or deleting any file. Even without that, being able to add a yum repository means being able to install root-run packages. Treat this as full root access.
 
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Add EPEL repository
-      bash.yum_repository:
-        name: epel
-        description: Extra Packages for Enterprise Linux
-        baseurl: https://dl.fedoraproject.org/pub/epel/9/Everything/$basearch/
-        gpgcheck: true
-        gpgkey: https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
-```
+## Limitations
 
-## State Mapping
-
-| Playbook State | Behavior |
-|---|---|
-| `present` | Create or update the `.repo` file in `/etc/yum.repos.d/`. Merges specified parameters, leaves unspecified parameters unchanged on existing files. |
-| `absent` | Remove the `.repo` file. No-op if the file does not exist. |
+- Other sections of a shared file are kept verbatim. The brother instead re-serialises the whole file with configparser, which drops comments.
+- Values are written as given; there are no URL or number checks (same as the brother).
+- File attribute options are ⏳ (see table).
 
 ## Input validation
 
-Inputs are validated before the module touches the host (no sudo, no file access). A failure prints `{"failed":true,"msg":"..."}` and exits 1:
+Checked before any host access; failures return `failed: true` and exit 1. Unknown parameters (including the removed `repoid` and `async`) fail with `Unsupported parameter(s): …`. Other checks:
 
-- Unknown parameters (from the Ansible args file or `ARGS_JSON`): `Unsupported parameter(s): <names>`.
-- `name` is required and may contain only letters, digits, `.`, `_`, `:` and `-`; `file` must be a plain filename.
-- `state` must be `present` or `absent`; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
-- `gpgcheck`, `repo_gpgcheck`, `sslverify`, `module_hotfixes`, `enabled`, `async` must be booleans; values are written to the file exactly as given.
-- `priority`, `cost`, `timeout` must be non-negative integers; `throttle` must look like `1.5M`.
-- `baseurl`, `gpgkey` (comma/space lists allowed), `mirrorlist`, `metalink` must be `http`, `https`, `ftp` or `file` URLs; `proxy` must be a URL or `_none_`.
-- `sslcacert`, `sslclientkey`, `sslclientcert` must be absolute paths; no value may contain a newline.
+- `name` is required: letters, digits, `.`, `_`, `:`, `-`. `file` must be a plain file name. `reposdir` must be absolute.
+- `state` must be `present`/`absent`, booleans must be booleans, `failovermethod`/`ip_resolve` must be one of their choices, and no value may contain a newline.
+- `state=present` requires `description` and one of `baseurl`, `mirrorlist`, `metalink`.

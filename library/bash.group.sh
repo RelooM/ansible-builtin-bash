@@ -126,12 +126,7 @@ ANSIBLE_ARGS=("$@")
 #     required: false
 #     type: int
 #   system:
-#     description: Create as a system group (only applies when creating the group or changing GID)
-#     required: false
-#     type: bool
-#     default: false
-#   local:
-#     description: Force local group (not LDAP/NIS) - ignored (we only manage local)
+#     description: Create as a system group (groupadd -r; ignored for existing groups, like the brother)
 #     required: false
 #     type: bool
 #     default: false
@@ -151,6 +146,7 @@ ANSIBLE_ARGS=("$@")
 #     type: str
 #     default: auto
 #     choices: [auto, true, false]
+# Not supported yet (fail with a message): local, gid_min, gid_max.
 
 set -euo pipefail
 
@@ -168,23 +164,16 @@ name=""
 state="present"
 gid=""
 system=false
-local=false
 non_unique=false
 force=false
 use_sudo="auto"
-
-# ID ranges from /etc/login.defs (defaults if not found)
-SYS_GID_MIN=100
-SYS_GID_MAX=999
-GID_MIN=1000
-GID_MAX=60000
 
 # ---- Helper: JSON-safe string quoting ----
 jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
 
@@ -232,13 +221,6 @@ emit_result() {
     out+="\"system\": true"
   else
     out+="\"system\": false"
-  fi
-  # local
-  $first || out+=", "; first=false
-  if [ "$local" = true ]; then
-    out+="\"local\": true"
-  else
-    out+="\"local\": false"
   fi
   # non_unique
   $first || out+=", "; first=false
@@ -298,13 +280,12 @@ detect_sudo() {
 }
 
 # ---- Helper: run command with capture ----
+# Sets RC (exit code), STDOUT and STDERR.
 run_cmd() {
   local args=()
+  RC=0
   # Check mode: every run_cmd call changes the system, so skip it.
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-    echo 0
-    return 0
-  fi
+  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then return 0; fi
   if [ -n "$SUDO_PREFIX" ]; then
     # shellcheck disable=SC2086
     args+=($SUDO_PREFIX)
@@ -315,28 +296,10 @@ run_cmd() {
   local tmp_stderr
   tmp_stderr=$(mktemp)
   STDOUT=$( "${args[@]}" 2>"$tmp_stderr" )
-  local rc=$?
+  RC=$?
   STDERR=$(cat "$tmp_stderr")
   rm -f "$tmp_stderr"
   set -e
-  echo "$rc"
-}
-
-# ---- Helper: read-only query (no sudo unless forced) ----
-run_query() {
-  local args=()
-  # Read-only queries typically don't need sudo, but use it if we already have it
-  if [ -n "$SUDO_PREFIX" ]; then
-    # shellcheck disable=SC2086
-    args+=($SUDO_PREFIX)
-  fi
-  args+=("$@")
-
-  set +e
-  "${args[@]}" 2>/dev/null
-  local rc=$?
-  set -e
-  return $rc
 }
 
 # ---- Helper: boolean parsing ----
@@ -345,33 +308,6 @@ bool_true() {
     1|yes|true|True|TRUE) return 0 ;;
     *) return 1 ;;
   esac
-}
-
-# ---- Helper: read ID ranges from /etc/login.defs ----
-get_id_ranges() {
-  local line
-  while IFS= read -r line; do
-    case "$line" in
-      SYS_GID_MIN*)
-        SYS_GID_MIN=$(echo "$line" | awk '{print $2}')
-        ;;
-      SYS_GID_MAX*)
-        SYS_GID_MAX=$(echo "$line" | awk '{print $2}')
-        ;;
-      GID_MIN*)
-        GID_MIN=$(echo "$line" | awk '{print $2}')
-        ;;
-      GID_MAX*)
-        GID_MAX=$(echo "$line" | awk '{print $2}')
-        ;;
-    esac
-  done < /etc/login.defs
-}
-
-# ---- Helper: check if a gid is in system range ----
-is_system_gid() {
-  local gid="$1"
-  [ "$gid" -ge "$SYS_GID_MIN" ] && [ "$gid" -le "$SYS_GID_MAX" ]
 }
 
 # ---- Argument parsing ----
@@ -400,12 +336,8 @@ for arg in "$@"; do
         system=false
       fi
       ;;
-    local)
-      if bool_true "$val"; then
-        local=true
-      else
-        local=false
-      fi
+    local|gid_min|gid_max)
+      FAILED=true; MSG="$key is not supported yet (see docs/COVERAGE.md)"; emit_result
       ;;
     non_unique)
       if bool_true "$val"; then
@@ -435,7 +367,7 @@ _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo 
 _unknown=""
 for _a in "$@"; do
   case "${_a%%=*}" in
-    name|state|gid|system|local|non_unique|force|use_sudo) ;;
+    name|state|gid|system|non_unique|force|use_sudo) ;;
     *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
   esac
 done
@@ -464,7 +396,7 @@ fi
 # Re-parse booleans strictly (the parser above is lenient), then normalise.
 for _arg in "$@"; do
   case "${_arg%%=*}" in
-    system|local|non_unique|force)
+    system|non_unique|force)
       _k="${_arg%%=*}"; _v="${_arg#*=}"
       if [ -n "$_v" ]; then
         _b="$(_norm_bool "$_v")"
@@ -489,17 +421,12 @@ case "${use_sudo,,}" in
     ;;
 esac
 
-# ---- Host access starts here ----
-if [ -f /etc/login.defs ]; then
-  get_id_ranges
-fi
-
 # ---- Detect sudo ----
 detect_sudo
 
 # ---- MAIN logic ----
 # Get current GID if group exists (suppress output, we only need exit code)
-if run_query getent group "$name" >/dev/null 2>&1; then
+if getent group "$name" >/dev/null 2>&1; then
   # Group exists, get its GID
   CURRENT_GID=$(getent group "$name" | cut -d: -f3)
 else
@@ -513,28 +440,17 @@ case "$state" in
       # Group does not exist, create it
       CMD=("groupadd")
       [ "$system" = true ] && CMD+=(-r)
-      [ -n "$gid" ] && {
-        # If system=true and gid is specified, check that gid is in system range
-        if [ "$system" = true ]; then
-          if ! is_system_gid "$gid"; then
-            FAILED=true
-            MSG="GID $gid is not in the system GID range [$SYS_GID_MIN-$SYS_GID_MAX]"
-            emit_result
-          fi
-        fi
-        CMD+=(-g "$gid")
-      }
-      [ "$local" = true ] && : # groupadd doesn't have a direct --local flag (ignored)
+      [ -n "$gid" ] && CMD+=(-g "$gid")
       [ "$non_unique" = true ] && CMD+=(-o)
       CMD+=("$name")
 
-      rc=$(run_cmd "${CMD[@]}")
-      if [ "$rc" -eq 0 ]; then
+      run_cmd "${CMD[@]}"
+      if [ "$RC" -eq 0 ]; then
         CHANGED=true
         RESULTS+=("Created group $name")
       else
         FAILED=true
-        MSG="Failed to create group $name (exit code $rc)"
+        MSG="Failed to create group $name (exit code $RC): $STDERR"
         emit_result
       fi
     else
@@ -546,48 +462,23 @@ case "$state" in
       if [ -n "$gid" ] && [ "$gid" -ne "$CURRENT_GID" ]; then
         MOD_CMD+=(-g "$gid")
         NEEDS_MOD=true
-        # If we are changing GID, check system flag compatibility
-        if [ "$system" = true ]; then
-          if ! is_system_gid "$gid"; then
-            FAILED=true
-            MSG="GID $gid is not in the system GID range [$SYS_GID_MIN-$SYS_GID_MAX]"
-            emit_result
-          fi
-        fi
         # If we are changing GID, handle non_unique flag
         if [ "$non_unique" = true ]; then
           MOD_CMD+=(-o)
         fi
       fi
 
-      # If GID is not changing, we cannot change system or non_unique attributes
-      if [ -z "$gid" ] || [ "$gid" -eq "$CURRENT_GID" ]; then
-        # If system=true is requested but the group is not already a system group, we cannot change it without changing GID
-        if [ "$system" = true ]; then
-          if ! is_system_gid "$CURRENT_GID"; then
-            FAILED=true
-            MSG="Cannot make existing group a system group without changing its GID (current GID=$CURRENT_GID is not in system range [$SYS_GID_MIN-$SYS_GID_MAX])"
-            emit_result
-          fi
-          # If it is already a system group, nothing to do
-        fi
-        # non_unique flag is irrelevant if we are not changing GID (cannot toggle without GID change)
-        # local flag is ignored
-      fi
+      # system is ignored for existing groups (as in the brother module).
 
       if [ "$NEEDS_MOD" = true ]; then
         MOD_CMD+=("$name")
-        rc=$(run_cmd "${MOD_CMD[@]}")
-        if [ "$rc" -eq 0 ]; then
+        run_cmd "${MOD_CMD[@]}"
+        if [ "$RC" -eq 0 ]; then
           CHANGED=true
           RESULTS+=("Modified group $name")
-        elif [ "$rc" -eq 6 ]; then
-          # groupmod returns 6 if the group already has the requested attribute
-          # This means no change was needed
-          RESULTS+=("Group $name already in desired state")
         else
           FAILED=true
-          MSG="Failed to modify group $name (exit code $rc)"
+          MSG="Failed to modify group $name (exit code $RC): $STDERR"
           emit_result
         fi
       else
@@ -602,13 +493,13 @@ case "$state" in
       [ "$force" = true ] && CMD+=(-f)
       CMD+=("$name")
 
-      rc=$(run_cmd "${CMD[@]}")
-      if [ "$rc" -eq 0 ]; then
+      run_cmd "${CMD[@]}"
+      if [ "$RC" -eq 0 ]; then
         CHANGED=true
         RESULTS+=("Removed group $name")
       else
         FAILED=true
-        MSG="Failed to remove group $name (exit code $rc)"
+        MSG="Failed to remove group $name (exit code $RC): $STDERR"
         emit_result
       fi
     else

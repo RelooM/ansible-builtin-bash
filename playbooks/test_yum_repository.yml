@@ -1,8 +1,9 @@
 ---
-# Test playbook for bash.yum_repository — creates a yum repo file (enabled +
-# disabled variants), checks idempotency, then removes both in a block/always.
-# The module is JSON-driven: we ship library/ to the target and invoke the
-# script directly with ARGS_JSON exported. RedHat family only.
+# Test playbook for bash.yum_repository — works in a scratch reposdir (never
+# /etc/yum.repos.d, so dnf/yum are not affected): creates a repo (changed,
+# then idempotent), checks the written keys and the file mode/owner (0644
+# root:root), puts two repos into one file via `file`, removes one section and
+# then the file. block/always removes the scratch dir. RedHat family hosts.
 #
 # Usage:
 #   ansible-playbook -i inventory playbooks/test_yum_repository.yml --module-path library --limit redhat
@@ -10,230 +11,201 @@
 - hosts: redhat
   gather_facts: true
   vars:
-    moddir: /tmp/bashmods
+    repo_dir: /tmp/bashmods_yum_repos
     repo_name: bashmods-test
-    repo_baseurl: "http://mirror.centos.org/centos/$releasever/AppStream/$basearch/os/"
+    repo_baseurl: "http://mirror.example.invalid/$releasever/AppStream/$basearch/os/"
   tasks:
     - name: VALIDATE — check input vars
       ansible.builtin.assert:
         that:
-          - moddir is defined and moddir is string and moddir | length > 0
-          - moddir is match('^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$')
-          - moddir is not match('.*[.][.]')
+          - repo_dir is string and repo_dir is match('^/(var/)?tmp/[A-Za-z0-9._-]+$')
           - repo_name is defined and repo_name is string and repo_name | length > 0
           - repo_name is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
           - repo_baseurl is defined and repo_baseurl is string and repo_baseurl | length > 0
-          - repo_baseurl is match('^https?://[A-Za-z0-9._~:/?@%+=,*$(){}-]+$')
-        fail_msg: "Invalid input: moddir must be an absolute path at least two levels deep with no '..' (got '{{ moddir | default('undefined') }}'); repo_name must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ (got '{{ repo_name | default('undefined') }}'); repo_baseurl must be an http(s):// URL without spaces, quotes, backslashes or ;|&<> (got '{{ repo_baseurl | default('undefined') }}'). Nothing was changed."
+          - repo_baseurl is match('^https?://[A-Za-z0-9._~:/?@%+=*$(){}-]+$')
+        fail_msg: "Invalid input: repo_dir must be a directory directly under /tmp or /var/tmp (it is deleted at cleanup); repo_name must match ^[A-Za-z0-9][A-Za-z0-9._-]*$; repo_baseurl must be an http(s):// URL without spaces, commas, quotes or ;|&<>. Nothing was changed."
         quiet: true
-
-    - name: Ship library/ to target
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../library/"
-        dest: "{{ moddir }}/"
-        mode: "0755"
-      become: false
 
     # ---- Negative tests: bad input must be rejected before any change ----
-    # Invoked directly (ARGS_JSON env) with otherwise-valid, harmless args; validation
-    # runs before any host access, so nothing is written.
     - name: NEG bash.yum_repository — rejects bad state
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "state": "bogus"}'
+      bash.yum_repository:
+        name: nonexistent-neg-test
+        state: bogus
       register: neg_state
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — bad state rejected
-      ansible.builtin.assert:
-        that:
-          - neg_state.rc == 1
-          - (neg_state.stdout | from_json).failed
-          - "'state must be one of:' in (neg_state.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_state }}"
-        quiet: true
-
+      ignore_errors: true
     - name: NEG bash.yum_repository — rejects missing name
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"state": "present"}'
+      bash.yum_repository:
+        state: present
       register: neg_req
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — missing name rejected
-      ansible.builtin.assert:
-        that:
-          - neg_req.rc == 1
-          - (neg_req.stdout | from_json).failed
-          - "'name is required' in (neg_req.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_req }}"
-        quiet: true
-
+      ignore_errors: true
     - name: NEG bash.yum_repository — rejects invalid name
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "bad/name"}'
+      bash.yum_repository:
+        name: bad/name
       register: neg_name
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — invalid name rejected
-      ansible.builtin.assert:
-        that:
-          - neg_name.rc == 1
-          - (neg_name.stdout | from_json).failed
-          - "'name must be a repo id' in (neg_name.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_name }}"
-        quiet: true
-
+      ignore_errors: true
     - name: NEG bash.yum_repository — rejects non-boolean gpgcheck
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "gpgcheck": "maybe"}'
+      bash.yum_repository:
+        name: nonexistent-neg-test
+        gpgcheck: maybe
       register: neg_bool
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — non-boolean gpgcheck rejected
-      ansible.builtin.assert:
-        that:
-          - neg_bool.rc == 1
-          - (neg_bool.stdout | from_json).failed
-          - "'gpgcheck must be a boolean' in (neg_bool.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_bool }}"
-        quiet: true
-
-    - name: NEG bash.yum_repository — rejects non-integer priority
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "priority": "abc"}'
-      register: neg_int
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — non-integer priority rejected
-      ansible.builtin.assert:
-        that:
-          - neg_int.rc == 1
-          - (neg_int.stdout | from_json).failed
-          - "'priority must be a non-negative integer' in (neg_int.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_int }}"
-        quiet: true
-
-    - name: NEG bash.yum_repository — rejects malformed baseurl
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "baseurl": "notaurl"}'
+      ignore_errors: true
+    - name: NEG bash.yum_repository — rejects present without description (brother rule)
+      bash.yum_repository:
+        name: nonexistent-neg-test
+        baseurl: "{{ repo_baseurl }}"
+      register: neg_desc
+      ignore_errors: true
+    - name: NEG bash.yum_repository — rejects present without baseurl/mirrorlist/metalink
+      bash.yum_repository:
+        name: nonexistent-neg-test
+        description: x
       register: neg_url
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — malformed baseurl rejected
-      ansible.builtin.assert:
-        that:
-          - neg_url.rc == 1
-          - (neg_url.stdout | from_json).failed
-          - "'baseurl must be a URL' in (neg_url.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_url }}"
-        quiet: true
-
-    - name: NEG bash.yum_repository — rejects relative sslcacert
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "sslcacert": "rel/ca.pem"}'
-      register: neg_ssl
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — relative sslcacert rejected
-      ansible.builtin.assert:
-        that:
-          - neg_ssl.rc == 1
-          - (neg_ssl.stdout | from_json).failed
-          - "'sslcacert must be an absolute path' in (neg_ssl.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_ssl }}"
-        quiet: true
-
-    - name: NEG bash.yum_repository — rejects malformed throttle
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "throttle": "fast"}'
-      register: neg_throttle
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — malformed throttle rejected
-      ansible.builtin.assert:
-        that:
-          - neg_throttle.rc == 1
-          - (neg_throttle.stdout | from_json).failed
-          - "'throttle must be a number' in (neg_throttle.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_throttle }}"
-        quiet: true
-
+      ignore_errors: true
     - name: NEG bash.yum_repository — rejects bad use_sudo
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "use_sudo": "maybe"}'
+      bash.yum_repository:
+        name: nonexistent-neg-test
+        use_sudo: maybe
       register: neg_sudo
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — bad use_sudo rejected
-      ansible.builtin.assert:
-        that:
-          - neg_sudo.rc == 1
-          - (neg_sudo.stdout | from_json).failed
-          - "'use_sudo must be one of:' in (neg_sudo.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
-        quiet: true
-
-    - name: NEG bash.yum_repository — rejects unknown parameter
-      ansible.builtin.command: "{{ moddir }}/bash.yum_repository.sh"
-      environment:
-        ARGS_JSON: '{"name": "nonexistent-neg-test", "bogus_param": "1"}'
+      ignore_errors: true
+    - name: NEG bash.yum_repository — rejects unknown parameter (repoid is not a brother option)
+      bash.yum_repository:
+        name: nonexistent-neg-test
+        repoid: nonexistent-neg-test
       register: neg_unknown
-      changed_when: false
-      failed_when: false
-    - name: NEG ASSERT — unknown parameter rejected
+      ignore_errors: true
+    - name: NEG bash.yum_repository — rejects a brother option that is not supported yet
+      bash.yum_repository:
+        name: nonexistent-neg-test
+        description: x
+        baseurl: "{{ repo_baseurl }}"
+        mode: "0644"
+      register: neg_ns
+      ignore_errors: true
+    - name: NEG ASSERT — all bad inputs rejected without change
       ansible.builtin.assert:
         that:
-          - neg_unknown.rc == 1
-          - (neg_unknown.stdout | from_json).failed
-          - "'Unsupported parameter(s): bogus_param' in (neg_unknown.stdout | from_json).msg"
-        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+          - item.0 is failed and item.0 is not changed
+          - item.1 in item.0.msg
+        fail_msg: "expected validation failure '{{ item.1 }}', got: {{ item.0 }}"
         quiet: true
-
-    - name: bash.yum_repository — create enabled repo (run1, expect changed)
-      ansible.builtin.command: /tmp/bashmods/bash.yum_repository.sh
-      environment:
-        ARGS_JSON: '{"name": "{{ repo_name }}", "description": "bashmods test repo", "baseurl": "{{ repo_baseurl }}", "enabled": true, "gpgcheck": false, "state": "present", "use_sudo": "auto"}'
-      register: yr_r1
-
-    - name: bash.yum_repository — create enabled repo (idempotent)
-      ansible.builtin.command: /tmp/bashmods/bash.yum_repository.sh
-      environment:
-        ARGS_JSON: '{"name": "{{ repo_name }}", "description": "bashmods test repo", "baseurl": "{{ repo_baseurl }}", "enabled": true, "gpgcheck": false, "state": "present", "use_sudo": "auto"}'
-      register: yr_r2
-
-    - name: bash.yum_repository — create disabled repo variant (expect changed)
-      ansible.builtin.command: /tmp/bashmods/bash.yum_repository.sh
-      environment:
-        ARGS_JSON: '{"name": "{{ repo_name }}-off", "description": "bashmods test repo off", "baseurl": "{{ repo_baseurl }}", "enabled": false, "gpgcheck": false, "state": "present", "use_sudo": "auto"}'
-      register: yr_off
-
-    - name: ASSERT — created (changed) then idempotent
-      ansible.builtin.assert:
-        that:
-          - yr_r1.rc == 0 and (yr_r1.stdout | from_json).changed | bool
-          - yr_r2.rc == 0 and not ((yr_r2.stdout | from_json).changed | bool)
-          - yr_off.rc == 0 and (yr_off.stdout | from_json).changed | bool
-        fail_msg: "bash.yum_repository test failed"
-
-    - name: CLEANUP — remove both repos (always)
-      ansible.builtin.command: /tmp/bashmods/bash.yum_repository.sh
-      environment:
-        ARGS_JSON: '{"name": "{{ item }}", "state": "absent", "use_sudo": "auto"}'
       loop:
-        - "{{ repo_name }}"
-        - "{{ repo_name }}-off"
-      failed_when: false
+        - [ "{{ neg_state }}", "state must be one of:" ]
+        - [ "{{ neg_req }}", "name is required" ]
+        - [ "{{ neg_name }}", "name must be a repo id" ]
+        - [ "{{ neg_bool }}", "gpgcheck must be a boolean" ]
+        - [ "{{ neg_desc }}", "missing: description" ]
+        - [ "{{ neg_url }}", "missing: baseurl, mirrorlist, metalink" ]
+        - [ "{{ neg_sudo }}", "use_sudo must be one of:" ]
+        - [ "{{ neg_unknown }}", "Unsupported parameter(s): repoid" ]
+        - [ "{{ neg_ns }}", "mode is not supported yet (see docs/COVERAGE.md)" ]
+      loop_control:
+        label: "{{ item.1 }}"
 
-    - name: CLEANUP — remove shipped module dir (always)
-      ansible.builtin.file:
-        path: "{{ moddir }}"
-        state: absent
-      failed_when: false
+    - block:
+        - name: Create scratch reposdir (root-owned, like /etc/yum.repos.d)
+          ansible.builtin.file:
+            path: "{{ repo_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          become: true
+
+        - name: bash.yum_repository — create repo (run1, expect changed)
+          bash.yum_repository:
+            name: "{{ repo_name }}"
+            description: bashmods test repo
+            baseurl: "{{ repo_baseurl }}"
+            gpgkey: "http://keys.example.invalid/RPM-GPG-KEY-test"
+            enabled: false
+            gpgcheck: true
+            reposdir: "{{ repo_dir }}"
+          register: yr_r1
+
+        - name: bash.yum_repository — create repo (idempotent)
+          bash.yum_repository:
+            name: "{{ repo_name }}"
+            description: bashmods test repo
+            baseurl: "{{ repo_baseurl }}"
+            gpgkey: "http://keys.example.invalid/RPM-GPG-KEY-test"
+            enabled: false
+            gpgcheck: true
+            reposdir: "{{ repo_dir }}"
+          register: yr_r2
+
+        - name: Read repo file
+          ansible.builtin.slurp:
+            src: "{{ repo_dir }}/{{ repo_name }}.repo"
+          register: yr_body
+
+        - name: Stat repo file
+          ansible.builtin.stat:
+            path: "{{ repo_dir }}/{{ repo_name }}.repo"
+          register: yr_stat
+
+        # Regression: file used to be built as the login user (mode 0600, user-owned),
+        # and only name/baseurl/enabled/gpgcheck were written.
+        - name: ASSERT — created, idempotent, all keys written, 0644 root:root
+          ansible.builtin.assert:
+            that:
+              - yr_r1 is changed and yr_r1 is success
+              - yr_r2 is not changed and yr_r2 is success
+              - (yr_body.content | b64decode) == "[" ~ repo_name ~ "]\nbaseurl = " ~ repo_baseurl ~ "\nenabled = 0\ngpgcheck = 1\ngpgkey = http://keys.example.invalid/RPM-GPG-KEY-test\nname = bashmods test repo\n"
+              - yr_stat.stat.mode == '0644'
+              - yr_stat.stat.pw_name == 'root'
+            fail_msg: "bash.yum_repository create failed: {{ yr_body.content | b64decode }} mode={{ yr_stat.stat.mode }} owner={{ yr_stat.stat.pw_name }}"
+
+        # Regression: `file` was ignored; a section shared with others was rewritten as a whole file.
+        - name: bash.yum_repository — two repos in one file (a)
+          bash.yum_repository:
+            name: "{{ repo_name }}-a"
+            description: a
+            baseurl: "{{ repo_baseurl }}"
+            file: "{{ repo_name }}-multi"
+            reposdir: "{{ repo_dir }}"
+        - name: bash.yum_repository — two repos in one file (b)
+          bash.yum_repository:
+            name: "{{ repo_name }}-b"
+            description: b
+            mirrorlist: "http://mirrors.example.invalid/list"
+            file: "{{ repo_name }}-multi"
+            reposdir: "{{ repo_dir }}"
+        - name: bash.yum_repository — remove section a only
+          bash.yum_repository:
+            name: "{{ repo_name }}-a"
+            file: "{{ repo_name }}-multi"
+            reposdir: "{{ repo_dir }}"
+            state: absent
+          register: yr_rm_a
+        - name: Read shared file
+          ansible.builtin.slurp:
+            src: "{{ repo_dir }}/{{ repo_name }}-multi.repo"
+          register: yr_multi
+        - name: bash.yum_repository — remove section b (last one, file goes away)
+          bash.yum_repository:
+            name: "{{ repo_name }}-b"
+            file: "{{ repo_name }}-multi"
+            reposdir: "{{ repo_dir }}"
+            state: absent
+          register: yr_rm_b
+        - name: Stat shared file
+          ansible.builtin.stat:
+            path: "{{ repo_dir }}/{{ repo_name }}-multi.repo"
+          register: yr_multi_stat
+
+        - name: ASSERT — sections managed independently, empty file removed
+          ansible.builtin.assert:
+            that:
+              - yr_rm_a is changed
+              - (yr_multi.content | b64decode) == "[" ~ repo_name ~ "-b]\nmirrorlist = http://mirrors.example.invalid/list\nname = b\n"
+              - yr_rm_b is changed
+              - not yr_multi_stat.stat.exists
+            fail_msg: "bash.yum_repository file test failed: {{ yr_multi.content | b64decode }}"
+
+      always:
+        - name: CLEANUP — remove scratch reposdir (always)
+          ansible.builtin.file:
+            path: "{{ repo_dir }}"
+            state: absent
+          become: true
+          failed_when: false

@@ -110,76 +110,25 @@ ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.firewalld
 # description: Manages firewalld zones, services, ports, and rich rules — pure Bash.
-#   Callable as `bash.firewalld:` in Ansible playbooks. Replaces ansible.posix.firewalld.
+#   Callable as `bash.firewalld:`. Brother: ansible.posix.firewalld.
 #   Calls sudo -n internally when running as non-root.
 # options:
-#   zone:
-#     description: The firewalld zone to manage. Defaults to the default zone.
-#     required: false
-#     type: str
-#   service:
-#     description: Name of a service to add/remove (e.g. ssh, http).
-#     required: false
-#     type: str
-#   port:
-#     description: Port/protocol to add/remove (e.g. 80/tcp, 5000-5100/udp).
-#     required: false
-#     type: str
-#   protocol:
-#     description: Protocol to add/remove (e.g. igmp).
-#     required: false
-#     type: str
-#   source:
-#     description: Source address (address[/mask]) to add/remove from zone.
-#     required: false
-#     type: str
-#   interface:
-#     description: Interface to add/remove from zone.
-#     required: false
-#     type: str
-#   rich_rule:
-#     description: A firewalld rich rule string.
-#     required: false
-#     type: str
-#   masquerade:
-#     description: Enable/disable masquerading for the zone.
-#     required: false
-#     type: bool
-#   icmp_block:
-#     description: ICMP block type to add/remove.
-#     required: false
-#     type: str
-#   icmp_block_inversion:
-#     description: Enable/disable ICMP block inversion for the zone.
-#     required: false
-#     type: bool
-#   state:
-#     description: Whether to enable/add (enabled/present) or disable/remove (disabled/absent).
-#     required: false
-#     type: str
-#     default: "enabled"
-#     choices: ["enabled", "disabled", "present", "absent"]
-#   permanent:
-#     description: Whether the change should be permanent.
-#     required: false
-#     type: bool
-#     default: true
-#   immediate:
-#     description: Whether a permanent change should also be applied to the runtime immediately.
-#     required: false
-#     type: bool
-#     default: false
-#   offline:
-#     description: Use firewall-offline-cmd (when firewalld daemon is stopped).
-#     required: false
-#     type: bool
-#     default: false
-#   use_sudo:
-#     description: Whether to sudo the operations. 'auto' (default) sudo if not root.
-#     required: false
-#     type: str
-#     default: "auto"
-#     choices: ["auto", true, false]
+#   zone:        {type: str, description: "Zone to manage; default zone when omitted"}
+#   service:     {type: str}
+#   port:        {type: str, description: "<port>[-<port>]/<tcp|udp|sctp|dccp>"}
+#   protocol:    {type: str}
+#   source:      {type: str}
+#   interface:   {type: str}
+#   rich_rule:   {type: str}
+#   masquerade:  {type: bool, description: "state x value as in the brother: enabled iff (state==enabled)==masquerade"}
+#   icmp_block:  {type: str}
+#   icmp_block_inversion: {type: bool, description: "same as masquerade"}
+#   state:       {required: true, choices: [enabled, disabled]}   # present/absent (zone ops) not supported yet (see docs/COVERAGE.md)
+#   permanent:   {type: bool, default: false}
+#   immediate:   {type: bool, default: false}   # becomes true when permanent is not true (as in the brother)
+#   offline:     {type: bool, default: false}   # firewall-offline-cmd; permanent config only
+#   use_sudo:    {type: str, default: auto, choices: [auto, true, false]}
+# Not supported yet (fail with a message): timeout, target, forward, port_forward, state=present|absent.
 
 set -euo pipefail
 
@@ -192,6 +141,7 @@ RESULTS=()
 STDOUT=""
 STDERR=""
 RC=0
+SUDO_PREFIX=""
 
 # ---- Defaults ----
 zone=""
@@ -204,8 +154,8 @@ rich_rule=""
 masquerade=""
 icmp_block=""
 icmp_block_inversion=""
-state="enabled"
-permanent="true"
+state=""
+permanent="false"
 immediate="false"
 offline="false"
 use_sudo="auto"
@@ -217,7 +167,7 @@ jq_safe() {
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
   s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
+  s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
 # Emit true/false as JSON literals; anything else (e.g. an invalid bool) as a quoted string.
@@ -270,19 +220,15 @@ emit_result() {
 }
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
+_fail() { FAILED=true; MSG="$1"; emit_result; }
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
+# Always sudo -n.
 detect_sudo() {
   SUDO_PREFIX=""
-  case "$use_sudo" in
-    auto)
-      if [ "$(id -u)" -ne 0 ]; then
-        if command_exists sudo; then SUDO_PREFIX="sudo -n"; else FAILED=true; MSG="Running as non-root but sudo is not available."; emit_result; fi
-      fi
-      ;;
-    true)
-      if command_exists sudo; then SUDO_PREFIX="sudo -n"; else FAILED=true; MSG="use_sudo=true but sudo is not installed."; emit_result; fi
-      ;;
-  esac
+  if [ "$use_sudo" = true ] || { [ "$use_sudo" = auto ] && [ "$(id -u)" -ne 0 ]; }; then
+    if command_exists sudo; then SUDO_PREFIX="sudo -n"; else _fail "sudo is required (use_sudo=$use_sudo) but not found."; fi
+  fi
 }
 
 run_cmd() {
@@ -304,127 +250,102 @@ run_cmd() {
   return 0
 }
 
-# Read-only query — returns command exit code
-run_query() {
-  local args=()
-  if [ -n "$SUDO_PREFIX" ]; then args+=($SUDO_PREFIX); fi
-  args+=("$@")
+# Read-only firewall-cmd query. Returns 0 (yes) or 1 (no); any other exit code is an
+# error and fails the module (it must NOT be read as "absent"). Tried without sudo
+# first; retried with sudo -n when that is refused (polkit), so no root is needed
+# where the system allows unprivileged queries.
+fw_query() {
+  local rc err
   set +e
-  "${args[@]}" >/dev/null 2>&1
-  local rc=$?
+  err=$("$@" 2>&1 >/dev/null); rc=$?
+  if [ "$rc" -gt 1 ] && [ -n "$SUDO_PREFIX" ]; then err=$($SUDO_PREFIX "$@" 2>&1 >/dev/null); rc=$?; fi
   set -e
-  return $rc
+  if [ "$rc" -gt 1 ]; then _fail "$* failed (rc=$rc): ${err:-no output}"; fi
+  return "$rc"
 }
 
-_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
-
-# ---- Argument parsing ----
-# Keys are validated below (allow-list); the loop only assigns known ones.
-# forward_port, target and timeout are documented but not implemented; they are
-# parsed here only so they can be validated.
-forward_port=""
-target=""
-timeout=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    zone=*) zone="${1#*=}" ;;
-    service=*) service="${1#*=}" ;;
-    port=*) port="${1#*=}" ;;
-    protocol=*) protocol="${1#*=}" ;;
-    source=*) source_addr="${1#*=}" ;;
-    interface=*) interface="${1#*=}" ;;
-    rich_rule=*) rich_rule="${1#*=}" ;;
-    masquerade=*) masquerade="${1#*=}" ;;
-    icmp_block=*) icmp_block="${1#*=}" ;;
-    icmp_block_inversion=*) icmp_block_inversion="${1#*=}" ;;
-    state=*) state="${1#*=}" ;;
-    permanent=*) permanent="${1#*=}" ;;
-    immediate=*) immediate="${1#*=}" ;;
-    offline=*) offline="${1#*=}" ;;
-    use_sudo=*) use_sudo="${1#*=}" ;;
-    forward_port=*) forward_port="${1#*=}" ;; # accepted, not implemented
-    target=*) target="${1#*=}" ;;             # accepted, not implemented
-    timeout=*) timeout="${1#*=}" ;;           # accepted, not implemented
-  esac
-  shift
-done
-
-# ---- Validate input (before any host access) ----
+# ---- Parse and validate input (before any host access) ----
 _unknown=""
 for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
+  _v="${_a#*=}"
   case "${_a%%=*}" in
-    zone|service|port|protocol|source|interface|rich_rule|masquerade|icmp_block|icmp_block_inversion|state|permanent|immediate|offline|use_sudo) ;;
-    forward_port|target|timeout) ;; # accepted, not implemented
+    zone) zone="$_v" ;;
+    service) service="$_v" ;;
+    port) port="$_v" ;;
+    protocol) protocol="$_v" ;;
+    source) source_addr="$_v" ;;
+    interface) interface="$_v" ;;
+    rich_rule) rich_rule="$_v" ;;
+    masquerade) masquerade="$_v" ;;
+    icmp_block) icmp_block="$_v" ;;
+    icmp_block_inversion) icmp_block_inversion="$_v" ;;
+    state) state="$_v" ;;
+    permanent) permanent="$_v" ;;
+    immediate) immediate="$_v" ;;
+    offline) offline="$_v" ;;
+    use_sudo) use_sudo="$_v" ;;
+    timeout|target|forward|port_forward) _fail "${_a%%=*} is not supported yet (see docs/COVERAGE.md)" ;;
     *) case ", $_unknown, " in *", ${_a%%=*}, "*) ;; *) _unknown+="${_unknown:+, }${_a%%=*}" ;; esac ;;
   esac
 done
-[ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
 
+[ -n "$state" ] || _fail "state is required (enabled or disabled)"
 case "$state" in
-  enabled|disabled|present|absent) ;;
-  *) FAILED=true; MSG="state must be one of: enabled, disabled, present, absent; got '$state'"; emit_result ;;
+  enabled|disabled) ;;
+  present|absent) _fail "state=$state is not supported yet (see docs/COVERAGE.md)" ;;
+  *) _fail "state must be one of: enabled, disabled; got '$state'" ;;
 esac
 
 for _b in permanent immediate offline; do
   _v="${!_b}"
   _n=$(_norm_bool "$_v")
-  [ "$_n" != "INVALID" ] || { FAILED=true; MSG="$_b must be a boolean (true/false/yes/no); got '$_v'"; emit_result; }
+  [ "$_n" != "INVALID" ] || _fail "$_b must be a boolean (true/false/yes/no); got '$_v'"
   printf -v "$_b" '%s' "$_n"
 done
 for _b in masquerade icmp_block_inversion; do
   _v="${!_b}"
   if [ -n "$_v" ]; then
     _n=$(_norm_bool "$_v")
-    [ "$_n" != "INVALID" ] || { FAILED=true; MSG="$_b must be a boolean (true/false/yes/no); got '$_v'"; emit_result; }
+    [ "$_n" != "INVALID" ] || _fail "$_b must be a boolean (true/false/yes/no); got '$_v'"
     printf -v "$_b" '%s' "$_n"
   fi
 done
+
+# Brother (ansible.posix.firewalld): offline needs permanent; immediate is dropped later,
+# only when the daemon is not running. immediate defaults to true when permanent is not enabled.
+if [ "$offline" = true ]; then
+  [ "$permanent" = true ] || _fail "offline cannot be enabled unless permanent changes are allowed"
+elif [ "$permanent" = false ] && [ "$immediate" = false ]; then
+  immediate=true
+fi
 
 case "${use_sudo,,}" in
   auto|true|false) use_sudo="${use_sudo,,}" ;;
   yes) use_sudo=true ;;
   no) use_sudo=false ;;
-  *) FAILED=true; MSG="use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'"; emit_result ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
 esac
-
-if [ -n "$timeout" ]; then
-  [[ "$timeout" =~ ^[0-9]+$ ]] || { FAILED=true; MSG="timeout must be a non-negative integer; got '$timeout'"; emit_result; }
-fi
-if [ -n "$target" ]; then
-  case "$target" in
-    default|ACCEPT|DROP|REJECT) ;;
-    *) FAILED=true; MSG="target must be one of: default, ACCEPT, DROP, REJECT; got '$target'"; emit_result ;;
-  esac
-fi
 
 if [ -n "$port" ]; then
   _re='^([0-9]+)(-([0-9]+))?/(tcp|udp|sctp|dccp)$'
-  [[ "$port" =~ $_re ]] || { FAILED=true; MSG="port must be <port>[-<port>]/<tcp|udp|sctp|dccp>; got '$port'"; emit_result; }
+  [[ "$port" =~ $_re ]] || _fail "port must be <port>[-<port>]/<tcp|udp|sctp|dccp>; got '$port'"
   _lo=$((10#${BASH_REMATCH[1]})); _hi=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
   if [ "$_lo" -lt 1 ] || [ "$_lo" -gt 65535 ] || [ "$_hi" -lt 1 ] || [ "$_hi" -gt 65535 ]; then
-    FAILED=true; MSG="port must be between 1 and 65535; got '$port'"; emit_result
+    _fail "port must be between 1 and 65535; got '$port'"
   fi
-  [ "$_lo" -le "$_hi" ] || { FAILED=true; MSG="port range start must be <= end; got '$port'"; emit_result; }
-fi
-if [ -n "$forward_port" ]; then
-  _re='^port=([0-9]+):proto=(tcp|udp|sctp|dccp):toport=([0-9]+)(:toaddr=[^:[:space:]]+)?$'
-  [[ "$forward_port" =~ $_re ]] || { FAILED=true; MSG="forward_port must be port=<port>:proto=<proto>:toport=<port>[:toaddr=<addr>]; got '$forward_port'"; emit_result; }
-  for _p in "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"; do
-    if [ "$((10#$_p))" -lt 1 ] || [ "$((10#$_p))" -gt 65535 ]; then
-      FAILED=true; MSG="forward_port must be between 1 and 65535; got '$forward_port'"; emit_result
-    fi
-  done
+  [ "$_lo" -le "$_hi" ] || _fail "port range start must be <= end; got '$port'"
 fi
 for _b in zone interface; do
   _v="${!_b}"
   case "$_v" in
-    *[[:space:]]*) FAILED=true; MSG="$_b must be a name without whitespace; got '$_v'"; emit_result ;;
+    *[[:space:]]*) _fail "$_b must be a name without whitespace; got '$_v'" ;;
   esac
 done
 for _b in service port protocol source_addr interface rich_rule icmp_block zone; do
   _v="${!_b}"
   case "$_v" in
-    *$'\n'*) FAILED=true; MSG="$_b must be a single line without newlines; got '${_v//$'\n'/\\n}'"; emit_result ;;
+    *$'\n'*) _fail "$_b must be a single line without newlines; got '${_v//$'\n'/\\n}'" ;;
   esac
 done
 
@@ -432,98 +353,81 @@ done
 if [ -z "$service" ] && [ -z "$port" ] && [ -z "$protocol" ] && [ -z "$source_addr" ] \
    && [ -z "$interface" ] && [ -z "$rich_rule" ] && [ -z "$masquerade" ] \
    && [ -z "$icmp_block" ] && [ -z "$icmp_block_inversion" ]; then
-  FAILED=true
-  MSG="one of service, port, protocol, source, interface, rich_rule, masquerade, icmp_block, icmp_block_inversion is required"
-  emit_result
+  _fail "one of service, port, protocol, source, interface, rich_rule, masquerade, icmp_block, icmp_block_inversion is required"
 fi
 
 detect_sudo
 
-# ---- Determine backend ----
-CMD="firewall-cmd"
-if [ "$offline" = "true" ]; then CMD="firewall-offline-cmd"; fi
+# sbin tools are not on non-root PATH on Debian/RHEL; append fallbacks (lowest priority).
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
-if ! command_exists "$CMD"; then
-  FAILED=true; MSG="Required command $CMD not found. Please install firewalld.";
-  emit_result
+# ---- Determine backend ----
+# Probe the daemon. As non-root polkit denies --state; retry through sudo -n (use_sudo auto/true)
+# like fw_query does. The daemon counts as down only for rc 252 or output "not running"; any other
+# failure (polkit denial with use_sudo=false, sudo -n failing, ...) is reported as it is.
+_down=false; _st=""; _src=0
+if command_exists firewall-cmd; then
+  _probe_down() { [ "$_src" -eq 252 ] || [[ "${_st,,}" == *"not running"* ]]; }
+  set +e
+  _st=$(firewall-cmd --state 2>&1); _src=$?
+  if [ "$_src" -ne 0 ] && ! _probe_down && [ -n "$SUDO_PREFIX" ]; then _st=$($SUDO_PREFIX firewall-cmd --state 2>&1); _src=$?; fi
+  set -e
+  if [ "$_src" -ne 0 ]; then
+    _probe_down || _fail "firewall-cmd --state failed (rc=$_src): ${_st:-no output}"
+    _down=true
+  fi
+else
+  _down=true; _st="firewall-cmd not found"
 fi
 
-# ---- Build base args (zone + permanent) ----
+# offline (brother): only when the daemon is NOT running edit the files with firewall-offline-cmd
+# and drop immediate; a running daemon is handled by the normal online path (immediate honoured).
+CMD="firewall-cmd"; _use_offline=false
+if [ "$offline" = true ] && [ "$_down" = true ]; then
+  CMD="firewall-offline-cmd"; _use_offline=true; immediate=false
+fi
+
+if ! command_exists "$CMD"; then
+  _fail "Required command $CMD not found. Please install firewalld."
+fi
+
+if [ "$_use_offline" = false ] && [ "$_down" = true ]; then
+  _fail "firewalld is not running (firewall-cmd --state: ${_st:-rc=$_src}); use offline: true with permanent: true to edit the permanent configuration"
+fi
+
 base_args=()
 [ -n "$zone" ] && base_args+=("--zone=$zone")
-perm_args=()
-[ "$permanent" = "true" ] && perm_args+=("--permanent")
 
-# desired: is this an "add/enable" or "remove/disable" operation?
-adding=true
-case "$state" in
-  enabled|present) adding=true ;;
-  disabled|absent) adding=false ;;
-esac
+# Layers to touch: permanent configuration and/or runtime. offline: its own (permanent) files.
+layers=()
+if [ "$_use_offline" = true ]; then layers+=(offline)
+else
+  [ "$permanent" = true ] && layers+=(permanent)
+  [ "$immediate" = true ] && layers+=(runtime)
+fi
 
-# Apply an add/remove for a given query/add/remove flag set.
-# $1 = query flag (e.g. --query-service=ssh)
-# $2 = add flag    (e.g. --add-service=ssh)
-# $3 = remove flag (e.g. --remove-service=ssh)
-# $4 = human label
+# manage_item <query-flag> <add-flag> <remove-flag> <label>
+# Each layer is queried separately and only changed when it differs.
+# 5th arg (optional): effective state, default $state.
 manage_item() {
-  local q="$1" add="$2" rem="$3" label="$4"
-  if [ "$adding" = true ]; then
-    if run_query "$CMD" "${base_args[@]}" "${perm_args[@]}" "$q"; then
-      RESULTS+=("$label already present")
+  local q="$1" add="$2" rem="$3" label="$4" eff="${5:-$state}" layer largs have
+  for layer in "${layers[@]}"; do
+    largs=()
+    [ "$layer" = permanent ] && largs=(--permanent)
+    if fw_query "$CMD" ${base_args[@]+"${base_args[@]}"} ${largs[@]+"${largs[@]}"} "$q"; then have=true; else have=false; fi
+    if [ "$eff" = enabled ]; then
+      if [ "$have" = true ]; then RESULTS+=("$label already present ($layer)"); continue; fi
+      run_cmd "$CMD" ${base_args[@]+"${base_args[@]}"} ${largs[@]+"${largs[@]}"} "$add"
+      [ "$RC" -eq 0 ] || _fail "Failed to add $label ($layer): $STDERR"
+      RESULTS+=("Added $label ($layer)")
     else
-      run_cmd "$CMD" "${base_args[@]}" "${perm_args[@]}" "$add"
-      if [ "$RC" -ne 0 ]; then FAILED=true; MSG="Failed to add $label: $STDERR"; emit_result; fi
-      CHANGED=true
-      RESULTS+=("Added $label")
-      # apply to runtime too if permanent + immediate
-      if [ "$permanent" = "true" ] && [ "$immediate" = "true" ]; then
-        run_cmd "firewall-cmd" "${base_args[@]}" "$add"
-      fi
+      if [ "$have" = false ]; then RESULTS+=("$label already absent ($layer)"); continue; fi
+      run_cmd "$CMD" ${base_args[@]+"${base_args[@]}"} ${largs[@]+"${largs[@]}"} "$rem"
+      [ "$RC" -eq 0 ] || _fail "Failed to remove $label ($layer): $STDERR"
+      RESULTS+=("Removed $label ($layer)")
     fi
-  else
-    if run_query "$CMD" "${base_args[@]}" "${perm_args[@]}" "$q"; then
-      run_cmd "$CMD" "${base_args[@]}" "${perm_args[@]}" "$rem"
-      if [ "$RC" -ne 0 ]; then FAILED=true; MSG="Failed to remove $label: $STDERR"; emit_result; fi
-      CHANGED=true
-      RESULTS+=("Removed $label")
-      if [ "$permanent" = "true" ] && [ "$immediate" = "true" ]; then
-        run_cmd "firewall-cmd" "${base_args[@]}" "$rem"
-      fi
-    else
-      RESULTS+=("$label already absent")
-    fi
-  fi
-}
-
-# Boolean toggles (masquerade, icmp_block_inversion) — desired driven by the bool value itself
-manage_toggle() {
-  local q="$1" add="$2" rem="$3" label="$4" want="$5"
-  if [ "$want" = "true" ]; then
-    if run_query "$CMD" "${base_args[@]}" "${perm_args[@]}" "$q"; then
-      RESULTS+=("$label already enabled")
-    else
-      run_cmd "$CMD" "${base_args[@]}" "${perm_args[@]}" "$add"
-      if [ "$RC" -ne 0 ]; then FAILED=true; MSG="Failed to enable $label: $STDERR"; emit_result; fi
-      CHANGED=true
-      RESULTS+=("Enabled $label")
-      if [ "$permanent" = "true" ] && [ "$immediate" = "true" ]; then
-        run_cmd "firewall-cmd" "${base_args[@]}" "$add"
-      fi
-    fi
-  else
-    if run_query "$CMD" "${base_args[@]}" "${perm_args[@]}" "$q"; then
-      run_cmd "$CMD" "${base_args[@]}" "${perm_args[@]}" "$rem"
-      if [ "$RC" -ne 0 ]; then FAILED=true; MSG="Failed to disable $label: $STDERR"; emit_result; fi
-      CHANGED=true
-      RESULTS+=("Disabled $label")
-      if [ "$permanent" = "true" ] && [ "$immediate" = "true" ]; then
-        run_cmd "firewall-cmd" "${base_args[@]}" "$rem"
-      fi
-    else
-      RESULTS+=("$label already disabled")
-    fi
-  fi
+    CHANGED=true
+  done
 }
 
 # ---- Manage each requested item ----
@@ -534,13 +438,16 @@ manage_toggle() {
 [ -n "$interface" ] && manage_item "--query-interface=$interface" "--add-interface=$interface" "--remove-interface=$interface" "interface $interface"
 [ -n "$rich_rule" ] && manage_item "--query-rich-rule=$rich_rule" "--add-rich-rule=$rich_rule" "--remove-rich-rule=$rich_rule" "rich rule"
 [ -n "$icmp_block" ] && manage_item "--query-icmp-block=$icmp_block" "--add-icmp-block=$icmp_block" "--remove-icmp-block=$icmp_block" "icmp-block $icmp_block"
-[ -n "$masquerade" ] && manage_toggle "--query-masquerade" "--add-masquerade" "--remove-masquerade" "masquerade" "$masquerade"
-[ -n "$icmp_block_inversion" ] && manage_toggle "--query-icmp-block-inversion" "--add-icmp-block-inversion" "--remove-icmp-block-inversion" "icmp-block-inversion" "$icmp_block_inversion"
+# Brother: expected state is enabled iff (state == enabled) == value; so false inverts state.
+_eff() {
+  if { [ "$state" = enabled ] && [ "$1" = true ]; } || { [ "$state" = disabled ] && [ "$1" = false ]; }; then echo enabled; else echo disabled; fi
+}
+[ -n "$masquerade" ] && manage_item "--query-masquerade" "--add-masquerade" "--remove-masquerade" "masquerade" "$(_eff "$masquerade")"
+[ -n "$icmp_block_inversion" ] && manage_item "--query-icmp-block-inversion" "--add-icmp-block-inversion" "--remove-icmp-block-inversion" "icmp-block-inversion" "$(_eff "$icmp_block_inversion")"
 
 if [ "$CHANGED" = false ]; then
   MSG="Nothing to do — firewalld is already in the desired state"
 else
   MSG="Firewalld configuration updated successfully"
 fi
-
 emit_result

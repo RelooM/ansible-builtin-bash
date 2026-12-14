@@ -142,11 +142,25 @@
       register: tu_r2
       when: tuned_cmd.rc == 0 and tuned_profile is defined
 
+    - name: bash.tuned — turn tuned off (expect changed)
+      bash.tuned:
+        state: absent
+      register: tu_off1
+      when: tuned_cmd.rc == 0 and tuned_profile is defined
+
+    - name: bash.tuned — turn tuned off again (idempotent; "No current active profile." is not a profile)
+      bash.tuned:
+        state: absent
+      register: tu_off2
+      when: tuned_cmd.rc == 0 and tuned_profile is defined
+
     - name: ASSERT — changed first run, idempotent after, no failures
       ansible.builtin.assert:
         that:
           - tu_r1 is changed and tu_r1 is success
           - tu_r2 is not changed and tu_r2 is success
+          - tu_off1 is changed and tu_off1 is success
+          - tu_off2 is not changed and tu_off2 is success
         fail_msg: "bash.tuned test failed"
       when: tuned_cmd.rc == 0 and tuned_profile is defined
 

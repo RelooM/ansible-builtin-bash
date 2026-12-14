@@ -1,94 +1,71 @@
 # Playbook Test Suite — `ansible-bash-modules`
 
-This folder contains **one self-reverting test playbook per module**. Every
-playbook exercises a module's arguments and use cases, asserts idempotency
-(changed on first apply, not changed on re-apply), and **cleans up its own
-changes** — e.g. created users/groups/files are removed, and stateful changes
-(hostname, timezone, tuned/SELinux profile, sysctl) are restored to their
-original value at the end (via an `always`/`block` cleanup).
+This folder contains **one self-reverting test playbook per module** (24 files). Every playbook exercises a module's arguments and use cases, asserts idempotency (changed on first apply, not changed on re-apply), checks that invalid and not-supported-yet options are rejected, and **cleans up its own changes** — created users/groups/files are removed, and stateful changes (hostname, timezone, tuned profile, SELinux mode, sysctl) are restored to their original value at the end (via a `block`/`always` cleanup).
 
-> **No `become:` / `become_user:` anywhere.** All modules escalate internally
-> via `sudo -n` when run as non-root. The connecting user only needs passwordless
-> sudo on the target (or root). See the root `README.md` → *Privilege Escalation*.
+> **The `bash.*` module tasks never use `become:` / `become_user:`.** The modules escalate internally with `sudo -n` when run as non-root, so the connecting user only needs passwordless sudo on the target (or root). A few **fixture and cleanup tasks** (plain `shell`/`copy`/`file` tasks that create a root-owned scratch directory, read root-only state or remove a file) do use `become: true`. See the root `README.md` → *Privilege Escalation*.
 
 ## Negative (input-validation) tests
 
-Every test playbook also contains a `# ---- Negative tests ----` block of `NEG`
-task pairs: a `NEG bash.<module> — rejects …` task passes one clearly invalid value
-(bad choice, missing required parameter, malformed value, unknown parameter, …) with
-`ignore_errors: true`, then a `NEG ASSERT` task checks that the module failed, did not
-report `changed`, and that `msg` contains the expected validation text (for example
-`state must be one of:` or `Unsupported parameter(s): bogus_param`). The modules
-validate before touching the host, so these tasks make no change, need **no sudo**
-and run before any real task. For the JSON modules the NEG tasks call the shipped
-script with `ARGS_JSON` and assert on `(stdout | from_json).msg`.
+Every test playbook also contains a `# ---- Negative tests ----` block of `NEG` task pairs: a `NEG bash.<module> — rejects …` task passes one clearly invalid value (bad choice, missing required parameter, malformed value, unknown parameter, an option that is not supported yet, …) with `ignore_errors: true`, then a `NEG ASSERT` task checks that the module failed, did not report `changed`, and that `msg` contains the expected text (for example `state must be one of:`, `Unsupported parameter(s): bogus_param` or `headers is not supported yet (see docs/COVERAGE.md)`). The modules validate before touching the host, so these tasks make no change and need no sudo. All playbooks call the modules as normal `bash.<name>:` tasks; no playbook uses `ARGS_JSON` or invokes a script directly.
 
 ## How to run
+
+Run them from a **checkout on a Linux controller** (ansible-core installed). The repository's `ansible.cfg` already points at `./library` and `./inventory`; copy `inventory.example` to `inventory` and edit it (groups `redhat` and `debian`; `all` is every host).
+
+Windows checkouts must keep LF line endings in the module scripts and playbooks; `.gitattributes` enforces `eol=lf` for `*.sh`, `*.yml` and `*.md`. A script with CRLF line endings fails on the target.
 
 ```bash
 # One module:
 ansible-playbook -i inventory playbooks/test_dnf.yml --module-path library --limit redhat
 
-# All token-based module tests (skip the gated reboot + JSON-module ones first
-# if you only want the FQCN modules):
+# All playbooks except the gated reboot test:
 for p in playbooks/test_*.yml; do
   [ "$p" = "playbooks/test_reboot.yml" ] && continue
   ansible-playbook -i inventory "$p" --module-path library
 done
 ```
 
-### Two invocation styles
+The `hosts:` line of each playbook selects the family (`redhat`, `debian` or `all`), so `--limit` is only needed to narrow the run. Playbooks skip gracefully on hosts without the tool they test (for example no `systemctl`, `iptables`, `firewall-cmd`, `tuned-adm`).
 
-- **Token modules (20 of 24)** — invoked as native FQCN tasks, e.g.
-  `bash.dnf: { name: curl, state: present }`. Ansible resolves them through
-  `--module-path library`. No file transfer needed.
-- **JSON modules (4):** `bash.get_url`, `bash.hostname`, `bash.known_hosts`,
-  `bash.yum_repository` — also work as normal tasks now, but still accept
-  args from the `ARGS_JSON` environment variable for direct calls.
-  Their playbooks **ship `library/` to `/tmp/bashmods`** on the target, then call
-  the script directly with `command:` + `environment: { ARGS_JSON: ... }`. These
-  must run with `connection: ssh` (not `local`) so the module can escalate via
-  `sudo -n` on the remote — or, on localhost, with `connection: local` and
-  `use_sudo: "false"` where the playbook already sets it.
+Facts are gathered (`gather_facts: true`), so the targets need Python for ansible-core itself; the `bash.*` modules do not.
 
 ## Test index
 
-| Playbook | Module | Family | Covers | Self-reverts by | Notes |
-|----------|--------|--------|--------|-----------------|-------|
-| `test_apt.yml` | `bash.apt` | Debian | install (1 + multi), latest, absent + idempotent, `update_cache` | removes test packages (`post_tasks`) | `--limit debian`; `pre_tasks` ensure a clean baseline so the first install reports `changed` |
-| `test_deb822_repository.yml` | `bash.deb822_repository` | Debian | create enabled/disabled `.sources`, idempotency | removes both repos (`always`) | `--limit debian` |
-| `test_debconf.yml` | `bash.debconf` | Debian | set boolean selection, idempotency | restores original selection or unregisters the question (`always`) | skipped if `debconf` tooling missing |
-| `test_dpkg.yml` | `bash.dpkg` | Debian | install local `.deb`, idempotency | removes the pkg via its `.deb` (`always`) | downloads sample `.deb` via `bash.get_url`; skips gracefully if mirror differs |
-| `test_dnf.yml` | `bash.dnf` | RHEL | install (1 + multi), latest, `update_cache`, `autoremove`, absent + idempotent | removes test pkgs + `autoremove` (`post_tasks`) | `--limit redhat`; `pre_tasks` ensure a clean baseline so the first install reports `changed` |
-| `test_yum.yml` | `bash.yum` | RHEL | install (1 + multi), latest, `update_cache`, `autoremove`, absent + idempotent | removes test pkgs + `autoremove` (`post_tasks`) | `--limit redhat`; `pre_tasks` ensure a clean baseline so the first install reports `changed`; auto-detects `yum` (EL7) vs `dnf`, dnf-only flags skipped on legacy yum |
-| `test_firewalld.yml` | `bash.firewalld` | RHEL | add port + service (permanent + immediate), idempotency | removes port + service (`always`) | skipped if `firewall-cmd` missing |
-| `test_selinux.yml` | `bash.selinux` | RHEL | set `permissive`, idempotency | restores original state (`always`) | skipped if SELinux disabled/absent |
-| `test_tuned.yml` | `bash.tuned` | RHEL | switch profile, idempotency | restores original profile (`always`) | skipped if `tuned-adm` missing |
-| `test_subscription_manager.yml` | `bash.subscription_manager` | RHEL | **safe** no-op unregister (`state=absent`) | n/a | does **not** register (needs RHSM creds) |
-| `test_rpm_key.yml` | `bash.rpm_key` | RHEL | remove missing key (no-op), idempotency | n/a | safe no-op only |
-| `test_group.yml` | `bash.group` | Cross | create, idempotency | removes group (`always`) | |
-| `test_user.yml` | `bash.user` | Cross | create, set password, idempotency | removes user + home (`always`) | generates throwaway pw hash |
-| `test_sysctl.yml` | `bash.sysctl` | Cross | set param, idempotency | removes entry + restores live value (`always`); removes 99-ansible.conf only if the test created it | |
-| `test_lineinfile.yml` | `bash.lineinfile` | Cross | present, idempotent, absent | removes temp file (`always`) | |
-| `test_iptables.yml` | `bash.iptables` | Cross | add rule, idempotency | removes rule (`always`) | known harmless residue: first run may load the empty filter table (`iptables-save` then shows an empty `*filter` with ACCEPT policies; no rules), kernel modules are not unloaded; skipped if `iptables` missing; gate uses a shell `command -v` check with /usr/sbin and /sbin fallbacks (debianutils `which` rejects `-s`); no `comment:` param (unsupported) |
-| `test_service.yml` | `bash.service` | Cross | start + enable, idempotency | restores original enabled/active state (`always`) | auto-picks `cron`/`cronie`; skips if no `systemctl`; assert requires success + idempotency (not "changed") since cron may already be running |
-| `test_systemd.yml` | `bash.systemd` | Cross | create + enable unit, idempotency | disables + removes unit file (`always`) | skipped if no `systemctl`; creates a harmless `bashmods-test.service` (removed in cleanup); `daemon_reload` only on first run so idempotency holds |
-| `test_timezone.yml` | `bash.timezone` | Cross | set TZ (UTC), idempotency | restores original TZ (`always`) | |
-| `test_get_url.yml` | `bash.get_url` | Cross (JSON) | download to file + nested dir, idempotency | removes files (`always`) | ships `library/` → `/tmp/bashmods` |
-| `test_hostname.yml` | `bash.hostname` | Cross (JSON) | set hostname, idempotency | restores original hostname (`always`) | ships `library/` → `/tmp/bashmods` |
-| `test_known_hosts.yml` | `bash.known_hosts` | Cross (JSON) | add key, idempotency | removes key (`always`) | ships `library/` → `/tmp/bashmods` |
-| `test_yum_repository.yml` | `bash.yum_repository` | RHEL (JSON) | create enabled/disabled `.repo`, idempotency | removes both repos (`always`) | ships `library/` → `/tmp/bashmods`; `--limit redhat` |
-| `test_reboot.yml` | `bash.reboot` | Cross | **gated** dry-run plan + prompt + real reboot + `wait_for_connection` verify | n/a (self-contained) | see below |
+| Playbook | Module | Hosts | Covers | Self-reverts by | Notes |
+|----------|--------|-------|--------|-----------------|-------|
+| `test_apt.yml` | `bash.apt` | debian | `update_cache` + `cache_valid_time`, install (single, multiple, `pkg=version`), idempotency, `latest`, `only_upgrade`, `upgrade: no`, absent, standalone `autoremove` check | removes the test package (`always`) | uses `hello` (not `curl`, which `get_url`/`rpm_key` need) |
+| `test_deb822_repository.yml` | `bash.deb822_repository` | debian | enabled and disabled `.sources`, idempotency | removes both repos (`always`) | test repos are disabled; dummy keys |
+| `test_debconf.yml` | `bash.debconf` | debian | set a selection, read back, idempotency | restores the original selection or unregisters the question (`always`) | skipped if the debconf tooling is missing |
+| `test_dpkg.yml` | `bash.dpkg` | debian | `hold` / `install` selection, idempotency, unknown package | restores the original selection (`always`) | **selections only** (parity with `dpkg_selections`); no `.deb` is installed or removed |
+| `test_dnf.yml` | `bash.dnf` | redhat | install (single, multiple), `latest`, `update_cache`, `autoremove`, absent, idempotency | removes the test package + `autoremove` | uses `wget` (not `curl`) |
+| `test_yum.yml` | `bash.yum` | redhat | same as dnf; picks `dnf` or legacy `yum` | removes the test package + `autoremove` | dnf-only flags are skipped on legacy yum |
+| `test_firewalld.yml` | `bash.firewalld` | redhat | port and service, permanent + immediate, idempotency | removes port and service (`always`) | skipped if `firewall-cmd` is missing |
+| `test_selinux.yml` | `bash.selinux` | redhat | `permissive`, idempotency | restores the original mode (`always`) | skipped if SELinux tooling is missing |
+| `test_tuned.yml` | `bash.tuned` | redhat | switch profile, idempotency | restores the original profile (`always`) | skipped if `tuned-adm` is missing |
+| `test_subscription_manager.yml` | `bash.subscription_manager` | redhat | **safe** no-op paths (`state=absent` when not registered) | n/a | does **not** register (needs RHSM credentials) |
+| `test_rpm_key.yml` | `bash.rpm_key` | redhat | remove a missing key (no-op), then import/idempotency/remove of a throwaway key generated on the target with `gpg` | removes the key and the scratch dir (`always`) | needs `gpg` on the target |
+| `test_group.yml` | `bash.group` | all | create, idempotency, `system` on an existing group is a no-op | removes the group (`always`) | |
+| `test_user.yml` | `bash.user` | all | create, password (hash compared), supplementary and exact group sets, idempotency | removes the user and home (`always`) | throwaway password hash generated at run time |
+| `test_sysctl.yml` | `bash.sysctl` | all | live + file value, idempotency, slash-style name, multi-value key | removes the scratch file and restores the live value (`always`) | uses a **scratch `sysctl_file`** under `/tmp`; `/etc/sysctl.conf` is never touched |
+| `test_lineinfile.yml` | `bash.lineinfile` | all | present, idempotent, absent, fixed-string match, `regexp` replace and removal | removes the temp file (`always`) | |
+| `test_iptables.yml` | `bash.iptables` | all | add a rule and an established-connection rule (`ctstate` + `comment`) on `INPUT`, idempotency; `NEG` tasks for the other options | removes the rules (`always`) | **known harmless residue:** if the filter table was not loaded yet, the first iptables call loads the kernel table, so `iptables-save` afterwards shows an empty `*filter` (ACCEPT policies, no rules); the kernel modules are not unloaded. Skipped if `iptables` is missing |
+| `test_service.yml` | `bash.service` | all | start + enable `cron`/`cronie`, idempotency | restores the original enabled/active state (`always`) | asserts success + idempotency only, since cron may already run; skipped without `systemctl` |
+| `test_systemd.yml` | `bash.systemd` | all | create + enable a harmless oneshot unit, idempotency | disables and removes the unit (`always`) | unit is `bashmods-test.service`; skipped without `systemctl` |
+| `test_timezone.yml` | `bash.timezone` | all | set `UTC`, idempotency | restores the original timezone (`always`) | |
+| `test_get_url.yml` | `bash.get_url` | all | download a local fixture through `file://` (no network), idempotency, root-owned destination (sudo path), `mode`, wrong checksum | removes fixture, download and directory (`always`) | |
+| `test_hostname.yml` | `bash.hostname` | all | set hostname, idempotency | restores the original hostname (`always`) | |
+| `test_known_hosts.yml` | `bash.known_hosts` | all | add, replace a changed key, remove without touching similar names, hashed entry | removes the scratch file (`always`) | works on a scratch file, needs `ssh-keygen` |
+| `test_yum_repository.yml` | `bash.yum_repository` | redhat | create repo, idempotency, keys/mode/owner, two repos in one file, remove section and file | removes the scratch reposdir (`always`) | uses a **scratch `reposdir`**, never `/etc/yum.repos.d` |
+| `test_reboot.yml` | `bash.reboot` | all | validation, not-supported-yet rejection, check mode; **gated** real reboot + `wait_for_connection` | n/a | see below |
 
 ## `test_reboot.yml` is gated
 
-`bash.reboot` is **destructive** (it reboots the host). This playbook does **not**
-reboot by default:
+`bash.reboot` is **destructive** (it reboots the host). This playbook does **not** reboot by default:
 
-1. It prints exactly what it *would* do.
-2. It pauses for explicit confirmation (`pause:` prompt) — type `yes` to proceed.
-3. Only after confirmation (or `-e proceed=yes`) does it trigger the reboot,
-   then `wait_for_connection` and a post-reboot `uptime` check.
+1. The checks above the gate (validation, not-supported-yet rejection, check mode) never reboot.
+2. It prints exactly what it *would* do.
+3. It pauses for explicit confirmation (`pause:` prompt) — type `yes` to proceed.
+4. Only after confirmation (or `-e proceed=yes`) does it trigger the reboot, then `wait_for_connection` and a post-reboot `uptime` check. `bash.reboot` itself does not wait.
 
 ```bash
 # Dry run — prints the plan, prompts, does not reboot:
@@ -104,13 +81,7 @@ Follow the same shape so it stays self-reverting:
 
 1. `hosts:` scoped to the right family (`redhat` / `debian` / `all`).
 2. `gather_facts: true` (some tests use `ansible_os_family` / `ansible_distribution_release`).
-3. **Capture originals first** for stateful modules (hostname, timezone, tuned,
-   SELinux, sysctl live value) into `set_fact` vars.
-4. Apply → assert `changed` on first run and `not changed` on the idempotent
-   re-run via an `ansible.builtin.assert` block with `that:`.
-5. **Cleanup in an `always`/post block**: delete created users/groups/files,
-   remove rules/repos/keys, and restore captured originals. Mark cleanup tasks
-   `failed_when: false` so a partial failure still tears down.
-6. For JSON modules: `copy: src={{ playbook_dir }}/../library/ dest=/tmp/bashmods/`
-   then `command: /tmp/bashmods/bash.X.sh` with `environment: { ARGS_JSON: ... }`,
-   and assert on `(stdout | from_json).changed`.
+3. **Capture originals first** for stateful modules (hostname, timezone, tuned, SELinux, sysctl live value) into `set_fact` vars.
+4. Apply → assert `changed` on first run and `not changed` on the idempotent re-run via an `ansible.builtin.assert` block with `that:`.
+5. **Cleanup in an `always`/post block**: delete created users/groups/files, remove rules/repos/keys, and restore captured originals. Mark cleanup tasks `failed_when: false` so a partial failure still tears down.
+6. Add `NEG` tasks for invalid input and for an option that is not supported yet, and never put `become:` on a `bash.*` task. Use `become:` only on fixture or cleanup tasks that must act as root.

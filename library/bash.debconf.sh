@@ -108,8 +108,16 @@ if [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]; then
 fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
-# bash.debconf — Pure Bash replacement for ansible.builtin.debconf
-# pre-seeds the debconf database with values.
+# ansible-module: bash.debconf
+# description: Pre-seeds the debconf database — pure Bash replacement for ansible.builtin.debconf.
+# options:
+#   name:     {required: true, aliases: [pkg], description: "Package the question belongs to"}
+#   question: {aliases: [selection, setting], description: "Full question name, e.g. locales/default_environment_locale. Omitted: only report the package's current values"}
+#   vtype:    {choices: [boolean, error, multiselect, note, password, seen, select, string, text, title], description: "Required with question (no default)"}
+#   value:    {aliases: [answer], description: "Required with question. Single line"}
+#   unseen:   {type: bool, default: false, description: "debconf-set-selections -u"}
+#   use_sudo: {default: auto}
+# Secrets: for vtype=password the value is shown as ******** everywhere in the output.
 
 set -euo pipefail
 
@@ -121,39 +129,17 @@ MSG=""
 STDOUT=""
 STDERR=""
 RC=0
+CURRENT_JSON=""
 
 # ---- Defaults ----
 name=""
 question=""
 value=""
-vtype="string"
+have_value=false
+vtype=""
 unseen=false
 use_sudo="auto"
 SUDO_PREFIX=""
-
-# ---- Helper: emit JSON result and exit ----
-emit_result() {
-  local out
-  out="{"
-  out+="\"changed\": $CHANGED,"
-  out+="\"failed\": $FAILED,"
-  out+="\"msg\": $(jq_safe "$MSG")"
-  out+=", \"rc\": $RC"
-  [ -n "$STDOUT" ] && out+=", \"stdout\": $(jq_safe "$STDOUT")"
-  [ -n "$STDERR" ] && out+=", \"stderr\": $(jq_safe "$STDERR")"
-  
-  out+=", \"invocation\": {\"module_args\": {"
-  out+="\"name\": $(jq_safe "$name"), "
-  out+="\"question\": $(jq_safe "$question"), "
-  out+="\"value\": $(jq_safe "$value"), "
-  out+="\"vtype\": $(jq_safe "$vtype"), "
-  out+="\"unseen\": $unseen, "
-  out+="\"use_sudo\": $(jq_safe "$use_sudo")"
-  out+="}}}"
-  
-  echo "$out"
-  [ "$FAILED" = true ] && exit 1 || exit 0
-}
 
 # ---- Helper: JSON-safe string quoting ----
 jq_safe() {
@@ -162,26 +148,51 @@ jq_safe() {
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
   s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
+  s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
+}
+
+# Hide the secret value (vtype=password) in anything we print.
+mask() {
+  local s="$1"
+  if [ "$vtype" = password ] && [ -n "$value" ]; then s="${s//"$value"/********}"; fi
+  printf '%s' "$s"
+}
+
+# ---- Helper: emit JSON result and exit ----
+emit_result() {
+  local out shown_value="$value"
+  [ "$vtype" = password ] && [ -n "$value" ] && shown_value="********"
+  out="{"
+  out+="\"changed\": $CHANGED,"
+  out+="\"failed\": $FAILED,"
+  out+="\"msg\": $(jq_safe "$(mask "$MSG")")"
+  out+=", \"rc\": $RC"
+  [ -n "$CURRENT_JSON" ] && out+=", \"current\": $CURRENT_JSON"
+  [ -n "$STDOUT" ] && out+=", \"stdout\": $(jq_safe "$(mask "$STDOUT")")"
+  [ -n "$STDERR" ] && out+=", \"stderr\": $(jq_safe "$(mask "$STDERR")")"
+  out+=", \"invocation\": {\"module_args\": {"
+  out+="\"name\": $(jq_safe "$name"), "
+  [ -n "$question" ] && out+="\"question\": $(jq_safe "$question"), \"value\": $(jq_safe "$shown_value"), \"vtype\": $(jq_safe "$vtype"), "
+  out+="\"unseen\": $unseen, "
+  out+="\"use_sudo\": $(jq_safe "$use_sudo")"
+  out+="}}}"
+
+  echo "$out"
+  [ "$FAILED" = true ] && exit 1 || exit 0
 }
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
+# Always sudo -n.
 detect_sudo() {
-  if [ "$use_sudo" = "auto" ]; then
-    if [ "$(id -u)" -ne 0 ] && command_exists sudo; then
-      SUDO_PREFIX="sudo -n"
-    fi
-  elif [ "$use_sudo" = "true" ]; then
-    if command_exists sudo; then
-      SUDO_PREFIX="sudo -n"
-    else
-      FAILED=true; MSG="sudo requested but not found"; emit_result
-    fi
+  if [ "$use_sudo" = true ] || { [ "$use_sudo" = auto ] && [ "$(id -u)" -ne 0 ]; }; then
+    if command_exists sudo; then SUDO_PREFIX="sudo -n"
+    else FAILED=true; MSG="sudo is required (use_sudo=$use_sudo) but not found"; emit_result; fi
   fi
 }
 
+# run_cmd <cmd...>: runs with sudo, stdin passed through; sets STDOUT/STDERR/RC.
 run_cmd() {
   local cmd=("$@")
   # Check mode: every run_cmd call changes the system, so skip it.
@@ -192,7 +203,8 @@ run_cmd() {
   fi
   [ -n "$SUDO_PREFIX" ] && cmd=($SUDO_PREFIX "${cmd[@]}")
   set +e
-  local tmp_err=$(mktemp)
+  local tmp_err
+  tmp_err=$(mktemp)
   STDOUT=$("${cmd[@]}" 2>"$tmp_err")
   RC=$?
   STDERR=$(cat "$tmp_err")
@@ -201,63 +213,58 @@ run_cmd() {
   return $RC
 }
 
-# ---- Argument Parsing ----
-for arg in "$@"; do
-  case "$arg" in
-    name=*) name="${arg#*=}" ;; # Package name
-    package=*) name="${arg#*=}" ;; # Alias for name
-    question=*) question="${arg#*=}" ;;
-    value=*) value="${arg#*=}" ;;
-    vtype=*) vtype="${arg#*=}" ;;
-    unseen=*) [[ "${arg#*=}" =~ ^(true|yes|1|True|TRUE)$ ]] && unseen=true || unseen=false ;;
-    use_sudo=*) use_sudo="${arg#*=}" ;;
-    *) # handle name= as package if not already set
-       if [[ "$arg" == name=* ]]; then
-         name="${arg#*=}"
-       fi
-       ;;
-  esac
-done
-
-# ---- Validate input (before any host access) ----
 _bad() { FAILED=true; MSG="$1"; emit_result; }
 _norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
-# Unknown parameters fail. `state` is accepted for ansible.builtin.debconf
-# compatibility (used in playbooks) but not implemented.
+# ---- Parse and validate input (before any host access) ----
 _unknown=""
 for _a in "$@"; do
   case "$_a" in
     *=*) ;;
     *) _unknown+="${_unknown:+, }$_a"; continue ;;
   esac
+  _v="${_a#*=}"
   case "${_a%%=*}" in
-    name|package|question|value|vtype|unseen|use_sudo|_ansible_*) ;;
-    state) ;; # accepted, not implemented
+    name|pkg) name="$_v" ;;
+    question|selection|setting) question="$_v" ;;
+    value|answer) value="$_v"; have_value=true ;;
+    vtype) vtype="$_v" ;;
+    unseen)
+      _n="$(_norm_bool "$_v")"
+      [ "$_n" = INVALID ] && _bad "unseen must be a boolean (true/false/yes/no); got '$_v'"
+      unseen="$_n" ;;
+    use_sudo) use_sudo="$_v" ;;
+    _ansible_*) ;;
     *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
   esac
 done
 [ -n "$_unknown" ] && _bad "Unsupported parameter(s): $_unknown"
 
 [ -z "$name" ] && _bad "name is required"
-[ -z "$question" ] && _bad "question is required"
-if [[ "$question" =~ [[:space:]] ]]; then
-  _bad "question must be a debconf question name without whitespace; got '$question'"
+if [[ "$name" =~ [[:space:]] ]]; then
+  _bad "name must be a package name without whitespace; got '$name'"
+fi
+if [ -n "$question" ]; then
+  if [[ "$question" =~ [[:space:]] ]]; then
+    _bad "question must be a debconf question name without whitespace; got '$question'"
+  fi
+  # Same rule as ansible.builtin.debconf (no vtype default).
+  if [ -z "$vtype" ] || [ "$have_value" != true ]; then
+    _bad "when supplying a question you must supply a valid vtype and value"
+  fi
+else
+  # No question: only report current values; a lone vtype/value would be silently ignored.
+  if [ -n "$vtype" ] || [ "$have_value" = true ]; then _bad "vtype and value require question"; fi
 fi
 case "$vtype" in
-  string|boolean|select|multiselect|password|text|note|title|error|seen) ;;
-  *) _bad "vtype must be one of: string, boolean, select, multiselect, password, text, note, title, error, seen; got '$vtype'" ;;
+  ""|boolean|error|multiselect|note|password|seen|select|string|text|title) ;;
+  *) _bad "vtype must be one of: boolean, error, multiselect, note, password, seen, select, string, text, title; got '$vtype'" ;;
 esac
-for _a in "$@"; do
-  case "$_a" in
-    unseen=?*)
-      _n="$(_norm_bool "${_a#*=}")"
-      [ "$_n" = INVALID ] && _bad "unseen must be a boolean (true/false/yes/no); got '${_a#*=}'"
-      unseen="$_n" ;;
-  esac
-done
-if [ "$vtype" = boolean ] && [ -n "$value" ]; then
-  [ "$(_norm_bool "$value")" = INVALID ] && _bad "value must be a boolean (true/false/yes/no) when vtype=boolean; got '$value'"
+case "$value" in *$'\n'*|*$'\r'*) _bad "value must be a single line (debconf-set-selections is line based)" ;; esac
+if [ "$vtype" = boolean ]; then
+  _n="$(_norm_bool "$value")"
+  [ "$_n" = INVALID ] && _bad "value must be a boolean (true/false/yes/no) when vtype=boolean; got '$value'"
+  value="$_n"
 fi
 case "${use_sudo,,}" in
   auto|true|false) use_sudo="${use_sudo,,}" ;;
@@ -268,43 +275,64 @@ esac
 
 detect_sudo
 
-# 1. Get current value via debconf-show. This is reliable even for selections
-#    set without a registered template, unlike `debconf-communicate GET` which
-#    returns "10 <question> doesn't exist" in that case (so curr_val would stay
-#    empty and the module would always report changed).
-# debconf-show <package> outputs:
-#   * <package>/<question>: <value>   (seen)
-#     <package>/<question>: <value>   (unseen)
+# 1. Current values of the package via debconf-show (read-only, no sudo).
+#    Lines look like "* pkg/question: value" (seen) or "  pkg/question: value".
+#    Keys are compared exactly (no substring match).
+declare -A cur=()
+cur_order=()
 set +e
-curr_line=$(debconf-show "$name" 2>/dev/null | grep -F "$question:" || true)
+show_out="$(debconf-show "$name" 2>/dev/null)"
 set -e
+while IFS= read -r line; do
+  [[ "$line" == *": "* || "$line" == *: ]] || continue
+  key="${line%%:*}"; key="${key#\* }"; key="${key#"${key%%[![:space:]]*}"}"
+  val="${line#*: }"; [ "$line" = "$key:" ] && val=""
+  cur["$key"]="$val"; cur_order+=("$key")
+done <<< "$show_out"
 
-curr_val=""
-exists=false
-if [ -n "$curr_line" ]; then
-  exists=true
-  # Strip everything up to and including the first ": " to obtain the value.
-  curr_val="${curr_line#*: }"
+if [ -z "$question" ]; then
+  CURRENT_JSON="{"
+  _first=true
+  for k in ${cur_order[@]+"${cur_order[@]}"}; do
+    $_first || CURRENT_JSON+=", "; _first=false
+    CURRENT_JSON+="$(jq_safe "$k"): $(jq_safe "${cur[$k]}")"
+  done
+  CURRENT_JSON+="}"
+  MSG="Current debconf values of $name"
+  emit_result
 fi
+
+exists=false; curr_val=""
+if [ -n "${cur[$question]+x}" ]; then exists=true; curr_val="${cur[$question]}"; fi
+
+# debconf-show hides passwords; read the real one (needs root) to compare.
+if [ "$vtype" = password ] && [ "$exists" = true ]; then
+  set +e
+  pw_out="$(printf 'GET %s\n' "$question" | $SUDO_PREFIX debconf-communicate "$name" 2>/dev/null)"
+  pw_rc=$?
+  set -e
+  if [ "$pw_rc" -eq 0 ] && [[ "$pw_out" == "0 "* || "$pw_out" == "0" ]]; then curr_val="${pw_out#0}"; curr_val="${curr_val# }"; else exists=false; fi
+fi
+[ "$vtype" = boolean ] && curr_val="${curr_val,,}"
 
 # 2. Check if change needed
 if [ "$exists" = true ] && [ "$curr_val" = "$value" ]; then
-    MSG="Value already set to '$value'"
-    emit_result
+  MSG="Value already set for $name/$question"
+  [ "$vtype" != password ] && MSG="Value already set to '$value'"
+  emit_result
 fi
 
 # 3. Set value
 # Format for debconf-set-selections: <package> <question> <vtype> <value>
-# If unseen=true, use debconf-set-selections -u
 cmd=("debconf-set-selections")
 [ "$unseen" = true ] && cmd+=("-u")
 
-if ! printf "%s %s %s %s\n" "$name" "$question" "$vtype" "$value" | run_cmd "${cmd[@]}"; then
-    FAILED=true
-    MSG="Failed to set debconf selection"
-    emit_result
+if ! run_cmd "${cmd[@]}" <<< "$(printf '%s %s %s %s' "$name" "$question" "$vtype" "$value")"; then
+  FAILED=true
+  MSG="Failed to set debconf selection: $STDERR"
+  emit_result
 fi
 
 CHANGED=true
-MSG="Successfully set debconf selection $name/$question to $value"
+MSG="Successfully set debconf selection $question to $value"
 emit_result

@@ -109,102 +109,55 @@ fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.reboot
-# description: Reboots the machine — pure Bash.
+# description: Schedules a reboot with shutdown -r (does not wait for the host) — pure Bash.
+# brother: ansible.builtin.reboot (action plugin; wait/verify options are controller-side)
 # options:
-#   reboot_timeout:
-#     description: Maximum seconds to wait for machine to come back.
-#     default: 600
-#   post_reboot_delay:
-#     description: Seconds to wait after reboot command.
-#     default: 0
 #   pre_reboot_delay:
-#     description: Seconds to wait before reboot command.
+#     description: Seconds before the reboot (rounded up to whole minutes, shutdown limitation).
 #     default: 0
 #   msg:
-#     description: Message to display before reboot.
+#     description: Message sent to logged-in users.
 #     default: "Reboot initiated by Ansible"
-#   test_command:
-#     description: Command to run to test if machine is back.
-#     default: "whoami"
 #   use_sudo:
-#     description: Whether to use sudo.
+#     description: Whether to use sudo -n (auto = only when not root).
 #     default: "auto"
+# Not supported yet (fail with a message): reboot_timeout, connect_timeout,
+# post_reboot_delay, test_command, boot_time_command, reboot_command, search_paths.
 
 set -euo pipefail
 
 MODULE_NAME="bash.reboot"
-CHANGED=false; FAILED=false; MSG=""; STDOUT=""; STDERR=""
+CHANGED=false; FAILED=false; MSG=""; RC=0
 
-reboot_timeout=600
-post_reboot_delay=0
 pre_reboot_delay=0
 msg="Reboot initiated by Ansible"
-test_command="whoami"
 use_sudo="auto"
 
-_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
-
-jq_safe() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; printf '"%s"' "$s"; }
+jq_safe() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }; printf '"%s"' "$s"; }
 
 emit_result() {
-  echo "{\"changed\": $CHANGED, \"failed\": $FAILED, \"msg\": $(jq_safe "$MSG"), \"rc\": 0, \"invocation\": {\"module_args\": {\"msg\": $(jq_safe "$msg")}}}"
+  echo "{\"changed\": $CHANGED, \"failed\": $FAILED, \"msg\": $(jq_safe "$MSG"), \"rc\": $RC, \"invocation\": {\"module_args\": {\"pre_reboot_delay\": \"$pre_reboot_delay\", \"msg\": $(jq_safe "$msg"), \"use_sudo\": $(jq_safe "$use_sudo")}}}"
   [ "$FAILED" = true ] && exit 1
   exit 0
 }
 
-for arg in "$@"; do
-  case "$arg" in
-    reboot_timeout=*) reboot_timeout="${arg#*=}" ;;
-    post_reboot_delay=*) post_reboot_delay="${arg#*=}" ;;
-    pre_reboot_delay=*) pre_reboot_delay="${arg#*=}" ;;
-    msg=*) msg="${arg#*=}" ;;
-    use_sudo=*) use_sudo="${arg#*=}" ;;
-    test_command=*) test_command="${arg#*=}" ;; # accepted, not implemented
-  esac
-done
-
-# ---- Validate input (before any host access) ----
+# ---- Parse and validate input (before any host access) ----
 _unknown=""
 for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
   case "${_a%%=*}" in
-    reboot_timeout|post_reboot_delay|pre_reboot_delay|msg|use_sudo|test_command) ;;
-    state) ;;                                        # used by playbooks/test_reboot.yml; accepted, not implemented
-    reboot|only_if_reboot_required|boot_time|connect_timeout) ;; # accepted, not implemented
+    pre_reboot_delay) pre_reboot_delay="${_a#*=}" ;;
+    msg) msg="${_a#*=}" ;;
+    use_sudo) use_sudo="${_a#*=}" ;;
+    # Controller-side in ansible.builtin.reboot (or not implemented): cannot work in a remote module.
+    reboot_timeout|connect_timeout|post_reboot_delay|test_command|boot_time_command|reboot_command|search_paths)
+      FAILED=true; MSG="${_a%%=*} is not supported yet (see docs/COVERAGE.md)"; emit_result ;;
     *) case ", $_unknown, " in *", ${_a%%=*}, "*) ;; *) _unknown+="${_unknown:+, }${_a%%=*}" ;; esac ;;
   esac
 done
 [ -z "$_unknown" ] || { FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result; }
 
-reboot=""; only_if_reboot_required=""; boot_time=""; connect_timeout=""
-for arg in "$@"; do
-  case "$arg" in
-    reboot=*) reboot="${arg#*=}" ;;
-    only_if_reboot_required=*) only_if_reboot_required="${arg#*=}" ;;
-    boot_time=*) boot_time="${arg#*=}" ;;
-    connect_timeout=*) connect_timeout="${arg#*=}" ;;
-  esac
-done
-
-for _b in reboot_timeout post_reboot_delay pre_reboot_delay boot_time connect_timeout; do
-  _v="${!_b}"
-  if [ -z "$_v" ]; then
-    case "$_b" in reboot_timeout) _v=600 ;; post_reboot_delay|pre_reboot_delay) _v=0 ;; esac
-  fi
-  if [ -n "$_v" ]; then
-    [[ "$_v" =~ ^[0-9]+$ ]] || { FAILED=true; MSG="$_b must be a non-negative integer; got '$_v'"; emit_result; }
-    _v=$((10#$_v))
-  fi
-  printf -v "$_b" '%s' "$_v"
-done
-
-for _b in reboot only_if_reboot_required; do
-  _v="${!_b}"
-  if [ -n "$_v" ]; then
-    _n=$(_norm_bool "$_v")
-    [ "$_n" != INVALID ] || { FAILED=true; MSG="$_b must be a boolean (true/false/yes/no); got '$_v'"; emit_result; }
-    printf -v "$_b" '%s' "$_n"
-  fi
-done
+[[ "$pre_reboot_delay" =~ ^[0-9]+$ ]] || { FAILED=true; MSG="pre_reboot_delay must be a non-negative integer; got '$pre_reboot_delay'"; emit_result; }
+pre_reboot_delay=$((10#$pre_reboot_delay))
 
 case "${use_sudo,,}" in
   auto|true|false) use_sudo="${use_sudo,,}" ;;
@@ -220,25 +173,25 @@ if [ "$use_sudo" = "true" ] || { [ "$use_sudo" = "auto" ] && [ "$(id -u)" -ne 0 
   SUDO="sudo -n"
 fi
 
+# sbin tools are not on non-root PATH on Debian/RHEL; append fallbacks (lowest priority).
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+command -v shutdown >/dev/null 2>&1 || { FAILED=true; MSG="shutdown command not found"; emit_result; }
+
+delay_min=$(( (pre_reboot_delay + 59) / 60 ))
+
 if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
   CHANGED=true; MSG="Reboot would be issued (check mode)"; emit_result
 fi
 
-if [ "$pre_reboot_delay" -gt 0 ]; then sleep "$pre_reboot_delay"; fi
-
-# Simulate reboot in restricted environments or call shutdown/reboot
-# sbin tools are not on non-root PATH on Debian/RHEL; append fallbacks (lowest priority).
-PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
-
-if command -v reboot >/dev/null 2>&1; then
-  # We attempt reboot. In many test envs this might fail or just exit the shell.
-  $SUDO reboot --message "$msg" >/dev/null 2>&1 || $SUDO reboot >/dev/null 2>&1 || true
+# shutdown only schedules the reboot and returns, so the JSON below is emitted
+# before the host goes down. A failing shutdown (e.g. sudo denied) is an error.
+_err=""
+if _err=$($SUDO shutdown -r -- "+$delay_min" "$msg" 2>&1 >/dev/null); then
   CHANGED=true
-  MSG="Reboot command issued"
+  MSG="Reboot scheduled with shutdown -r +$delay_min (the module does not wait; use wait_for_connection)"
 else
-  FAILED=true; MSG="reboot command not found"; emit_result
+  RC=$?
+  FAILED=true
+  MSG="shutdown -r +$delay_min failed (rc=$RC): ${_err:-no output}"
 fi
-
-if [ "$post_reboot_delay" -gt 0 ]; then sleep "$post_reboot_delay"; fi
-
 emit_result

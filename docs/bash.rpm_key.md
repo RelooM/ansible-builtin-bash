@@ -1,121 +1,87 @@
-# bash.rpm_key — Bash RPM Key Module (callable as `bash.rpm_key:`)
+# bash.rpm_key — pure-Bash `ansible.builtin.rpm_key` (callable as `bash.rpm_key:`)
 
-## Overview
+Imports or removes an RPM GPG public key. The key ID is read from the key itself with `gpg --show-keys`, which modifies no keyring, and compared with the installed `gpg-pubkey` packages. Both states are therefore idempotent, also when the key is given as a URL or file. Downloads run as the connecting user; only `rpm --import` / `rpm --erase` run through `sudo -n`. Needs `bash`, `rpm`, `gpg`, `awk` and `curl` (for URLs).
 
-A pure Bash replacement for `ansible.builtin.rpm_key` — callable as **`bash.rpm_key:`** in Ansible playbooks. Manages RPM GPG key imports and removals on any RPM-based distro (RHEL, Fedora, CentOS, Rocky, Alma, Amazon Linux).
+## Examples
 
-Designed for environments with fine-grained sudo policies. Calls `sudo -n` internally when running as a non-root user, so no Ansible `become` is needed.
-
-## Quick Start
+Exercised by `playbooks/test_rpm_key.yml` or the harness (with a throwaway test key).
 
 ```yaml
-- hosts: all
-  tasks:
-    - name: Import a GPG key from URL
-      bash.rpm_key:
-        key: https://www.redhat.com/security/data/fd431d51.txt
-        state: present
+- name: Import a key from a local file (no change when it is already imported)
+  bash.rpm_key:
+    key: /etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
 
-    - name: Import a local GPG key
-      bash.rpm_key:
-        key: /etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
-        state: present
+- name: Import a key from a URL, only if it has this fingerprint
+  bash.rpm_key:
+    key: https://www.redhat.com/security/data/fd431d51.txt
+    fingerprint: 567E347AD0044ADE55BA8A5F199E2F91FD431D51
 
-    - name: Remove a key by ID
-      bash.rpm_key:
-        key_id: fd431d51
-        state: absent
+- name: Remove a key by key ID (short, long or fingerprint; 0x prefix allowed)
+  bash.rpm_key:
+    key: 0xDEADBEEF0BADF00D
+    state: absent
+
+- name: Remove the key contained in a file or URL
+  bash.rpm_key:
+    key: /etc/pki/rpm-gpg/RPM-GPG-KEY-old
+    state: absent
 ```
 
 ## Parameters
 
-| Parameter | Type | Default | Description |
+Every option of `ansible.builtin.rpm_key` is implemented.
+
+| Name | Type | Default | Status |
 |---|---|---|---|
-| `key` | str | — | URL (`http://`, `https://`, `file://`) or absolute local path of the GPG key to import. **Required when `state=present`.** |
-| `state` | str | `present` | `present` — import the key. `absent` — remove the key. |
-| `key_id` | str | — | Key ID or fingerprint (short 8-char or long form). Used to locate the key for removal when `state=absent` and `key` is not supplied. When `state=present`, optionally verifies the imported key matches this ID. |
-| `validate_certs` | bool | `true` | Validate TLS certificates when fetching an HTTPS key URL. Set to `false` to skip verification (passes `-k` to curl). |
-| `use_sudo` | str/bool | `auto` | Sudo policy — see [Sudo / Privilege Escalation](#sudo--privilege-escalation). |
+| `key` | str | — (required) | ✅ supported: URL (`http`, `https`, `ftp`, `file`), path of an armored key file, or a key ID (8 or 16 hex digits, or a 40-hex fingerprint; only for `state=absent`) |
+| `state` | str | `present` | ✅ supported (`present`, `absent`) |
+| `fingerprint` | list | — | ✅ supported (every given fingerprint must be in the key file, including subkeys; spaces ignored) |
+| `validate_certs` | bool | `true` | ✅ supported (`curl -k` when false) |
+| `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` when not root; `true` = always; `false` = never |
 
-### `state=present`
+`key_id` was removed (it is not a brother option): use `key: <id>` with `state: absent`.
 
-The `key` parameter is **required**. The module fetches the key (from a URL or local file) and imports it via `rpm --import`. If `key_id` is provided, the module verifies the imported key matches and short-circuits with no change if it is already present.
-
-### `state=absent`
-
-Either `key_id` or `key` must be supplied:
-
-- **`key_id` given** — locates the imported `gpg-pubkey` RPM package by matching the ID (long or short form) and removes it with `rpm -e`.
-- **`key` given (no `key_id`)** — derives the key ID from the URL/path basename (stripping common `RPM-GPG-KEY-` / `GPG-KEY-` prefixes) and removes the matching package.
+Matching: installed keys are listed with `rpm -q gpg-pubkey --qf '%{VERSION}'`, which needs no sudo. On RPM 4 the VERSION is the last 8 hex digits of the key ID. A key matches when one value is a suffix of the other, so short IDs, long IDs and fingerprints all work. Removal runs `rpm --erase --allmatches gpg-pubkey-<version>`, or `rpmkeys --delete <version>` when the version is longer than 8 digits (RPM 6).
 
 ## Return values
 
+Real output of an import and of a removal by long key ID:
+
 ```json
-{
-  "changed": true,
-  "failed": false,
-  "msg": "RPM key a1b2c3d4 imported from https://example.com/RPM-GPG-KEY-example.",
-  "rc": 0,
-  "invocation": {
-    "args": {
-      "key": "https://example.com/RPM-GPG-KEY-example",
-      "state": "present",
-      "key_id": "",
-      "validate_certs": true,
-      "use_sudo": "auto"
-    }
-  }
-}
+{"changed": true, "failed": false, "msg": "key 2BE20DF0866B580D imported", "invocation": {"module_args": {"key": "/tmp/demo/keys/one.asc", "state": "present", "fingerprint": null, "validate_certs": true, "use_sudo": "false"}}}
+{"changed": true, "failed": false, "msg": "key 2BE20DF0866B580D removed", "invocation": {"module_args": {"key": "0x2BE20DF0866B580D", "state": "absent", "fingerprint": null, "validate_certs": true, "use_sudo": "false"}}}
 ```
 
-- `changed` (bool) — whether any change occurred
-- `failed` (bool) — whether the operation failed
-- `msg` (str) — human-readable summary
-- `rc` (int) — always 0 (module exit code; rpm exit codes are embedded in `msg` on failure)
-- `invocation` (dict) — original module arguments for callback plugins
+When an `rpm` command fails, `failed: true`, `msg` (with rpm's output) and `rc` (rpm's exit code) are returned; exit code 1.
 
-## Sudo / Privilege Escalation
+## Sudo
 
-This module handles privilege escalation **internally** — it calls `sudo -n` before every `rpm` and `curl` command when running as a non-root user. This is the key design difference vs. Ansible's built-in `rpm_key` module:
+Only these commands run as root (`<file>` = the key file, or a private temp file holding the downloaded key):
 
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific rpm/curl commands via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /usr/bin/rpm --import *, /usr/bin/rpm -e gpg-pubkey-*`
-- ✅ **Non-root users** can manage GPG keys with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-### `use_sudo` parameter
-
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, runs directly if already root |
-| `true` | Always use `sudo`, even if already root |
-| `false` | Never use sudo — run rpm/curl directly |
-
-### Example sudoers configuration
+```
+sudo -n rpm --import <file>
+sudo -n rpm --erase --allmatches gpg-pubkey-<8 hex>
+sudo -n rpmkeys --delete <fingerprint>        # RPM 6 only
+```
 
 ```sudo
-# Allow deploy user to manage RPM GPG keys without full root access
-deploy ALL=(root) NOPASSWD: /usr/bin/rpm --import *, /usr/bin/rpm -e gpg-pubkey-*, /usr/bin/rpm -q gpg-pubkey-*, /usr/bin/curl -fsSL *
+deploy ALL=(root) NOPASSWD: /usr/bin/rpm --import *, /usr/bin/rpm --erase --allmatches gpg-pubkey-*
 ```
 
-### Playbook usage (no become)
+> ⚠ **Root-equivalent.** `rpm --import *` lets the user trust any signing key, after which packages they sign install as root. The `*` also matches extra arguments, so further `rpm` options can be passed. Treat this as full root access.
 
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Import GPG key
-      bash.rpm_key:
-        key: https://www.redhat.com/security/data/fd431d51.txt
-        state: present
-```
+## Limitations
+
+- RPM 6 removal (`rpmkeys --delete`) follows the brother's logic but has not been tested on an RPM 6 system.
+- Subkey IDs are only checked through `fingerprint`; the key ID used for matching is the primary key's.
+- No "not supported yet" options: every brother option is implemented.
 
 ## Input validation
 
-Inputs are validated before the module touches the host (no sudo, no `rpm`, no download). A failure returns `failed: true` with a message and exit code 1:
+Checked before any host access; failures return `failed: true` and exit 1.
 
-- Unknown parameters: `Unsupported parameter(s): <names>`.
-- `state` must be `present` or `absent`; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`; `validate_certs` must be a boolean.
-- `state=present` requires `key`, which must be an `http://`, `https://` or `file://` URL or an absolute path.
-- `state=absent` requires one of `key_id`, `key`.
-- `key_id` must be 8-40 hex digits, optionally prefixed with `0x` (whitespace inside a fingerprint is ignored).
+- `key` is required. `state` must be `present`/`absent`, `validate_certs` a boolean, and `use_sudo` one of `auto`/`true`/`false`/`yes`/`no`.
+- `fingerprint` entries must be 40 or 64 hex digits.
+- A `key` that is not a URL, an existing file or a key ID fails with `Not a valid key <key>`.
+- A key ID with `state=present` fails with `When importing a key, a valid file must be given`.
+- Unknown parameters (including `key_id`) fail with `Unsupported parameter(s): …`.

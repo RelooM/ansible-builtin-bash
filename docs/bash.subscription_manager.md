@@ -1,196 +1,97 @@
-# bash.subscription_manager.sh — Bash Subscription Manager Module (callable as `bash.subscription_manager:`)
+# bash.subscription_manager
 
-## Overview
+Pure Bash module that registers or unregisters a host with Red Hat Subscription Management. Callable as `bash.subscription_manager:`. Brother: `community.general.redhat_subscription` (a subset, see below). Privilege escalation is internal (`sudo -n`, never plain `sudo`).
 
-A pure Bash replacement for `community.general.redhat_subscription` — callable as **`bash.subscription_manager:`** in Ansible playbooks. Manages Red Hat Subscription Manager (RHSM) registration, unregistration, subscription attachment, release version, and repository enablement. Designed for environments with fine-grained sudo policies.
+Unsupported brother options are rejected with `<option> is not supported yet (see docs/COVERAGE.md)` (failed=true, exit 1) instead of being ignored.
 
-- ✅ **Registers / unregisters** systems from RHSM
-- ✅ **Supports** username/password and activation-key authentication
-- ✅ **Attaches** specific subscription pools or auto-attaches compatible subscriptions
-- ✅ **Sets** OS release version and enables repositories
-- ✅ **Internal sudo** — runs `sudo -n` for individual `subscription-manager` commands, no `become` required
-
-## Quick Start
-
-### Register with username and password
+## Examples
 
 ```yaml
-- name: Register system with RHSM
-  hosts: redhat_servers
-  tasks:
-    - name: Register and attach pool
-      bash.subscription_manager:
-        username: "{{ rhsm_user }}"
-        password: "{{ rhsm_pass }}"
-        pool: "{{ rhsm_pool_id }}"
-        state: present
-```
+- name: Register with an activation key (recommended)
+  bash.subscription_manager:
+    activationkey: "{{ rhsm_key }}"
+    org_id: "{{ rhsm_org }}"
+    release: "9.4"
+    pool_ids:
+      - 8a85f99c7d76f2fd017d78fd5d5d4e0a
+      - 8a85f99c7d76f2fd017d78fd5d5d4e0b:2     # id:quantity
 
-### Register with activation key
+- name: Re-register
+  bash.subscription_manager:
+    activationkey: "{{ rhsm_key }}"
+    org_id: "{{ rhsm_org }}"
+    force_register: true
 
-```yaml
-- name: Register with activation key
-  hosts: redhat_servers
-  tasks:
-    - name: Register via activation key
-      bash.subscription_manager:
-        activationkey: "my-activation-key"
-        org_id: "12345678"
-        auto_attach: true
-        state: present
-```
-
-### Unregister a system
-
-```yaml
-- name: Unregister from RHSM
-  hosts: redhat_servers
-  tasks:
-    - name: Unregister system
-      bash.subscription_manager:
-        state: absent
-```
-
-### Register with custom server, release, and repos
-
-```yaml
-- name: Full registration with repo enablement
-  hosts: redhat_servers
-  tasks:
-    - name: Register and configure repos
-      bash.subscription_manager:
-        username: "{{ rhsm_user }}"
-        password: "{{ rhsm_pass }}"
-        server_hostname: "subscription.rhsm.redhat.com"
-        release: "9.2"
-        repos: "rhel-9-for-x86_64-baseos-rpms,rhel-9-for-x86_64-appstream-rpms"
-        auto_attach: true
-        state: present
+- name: Unregister
+  bash.subscription_manager:
+    state: absent
 ```
 
 ## Parameters
 
-### Authentication
-
-| Parameter | Type | Default | Description |
+| Option | Type | Default (brother) | Status |
 |---|---|---|---|
-| `username` | str | — | RHSM account username (for password-based registration). Required unless `activationkey` is set. |
-| `password` | str | — | RHSM account password. Required unless `activationkey` is set. |
-| `activationkey` | str | — | Activation key for registration (used with `org_id` instead of username/password). |
-| `org_id` | str | — | Organization ID. Required when using `activationkey`. Optional otherwise. |
+| `state` | str | `present` | ✅ `present` registers, `absent` unregisters |
+| `username`, `password` | str | - | ⚠ password auth works only when the module runs as root (`use_sudo: false`); through sudo it is refused (see Security) |
+| `activationkey`, `org_id` | str | - | ✅ `--activationkey=... --org=...` (`org_id` required with a key) |
+| `auto_attach` | bool | - | ✅ `--auto-attach` at registration |
+| `force_register` | bool | `false` | ✅ unregister, then register |
+| `release` | str | - | ✅ `release --set=`; compared with `release --show` first |
+| `pool_ids` | list | `[]` | ✅ `attach --pool=<id> [--quantity=<n>]` for `id` / `id:quantity`; ids already consumed are skipped |
+| `server_hostname` | str | - | ⚠ `host[:port]` -> `register --serverurl=https://<host>/subscription` (the brother writes `server.hostname` into rhsm.conf) |
+| `token`, `server_insecure`, `server_prefix`, `server_port`, `rhsm_baseurl`, `rhsm_repo_ca_cert`, `server_proxy_hostname`, `server_proxy_scheme`, `server_proxy_port`, `server_proxy_user`, `server_proxy_password`, `environment`, `consumer_type`, `consumer_name`, `consumer_id`, `syspurpose` | | | ⏳ not supported yet |
+| `use_sudo` | str | `auto` | ✅ repo-wide: `auto` (sudo -n if not root) / `true` / `false` |
 
-### Subscription Control
+The former `pool` (now `pool_ids`) and `repos` options were removed (`repos` belongs to `community.general.rhsm_repository`).
 
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `pool` | str | — | Pool ID to attach (comma-separated list supported for multiple pools). |
-| `auto_attach` | bool | `false` | Auto-attach compatible subscriptions after registration. |
-| `release` | str | — | Set the OS release version (e.g. `9.2`). |
-| `repos` | str | — | Comma-separated list of repository IDs to enable (e.g. `"rhel-9-for-x86_64-baseos-rpms,rhel-9-for-x86_64-appstream-rpms"`). |
+## Security
 
-### Server Configuration
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `server_hostname` | str | — | Subscription server hostname (e.g. `subscription.rhsm.redhat.com`). |
-| `server_insecure` | bool | `false` | Skip SSL certificate verification when connecting to the subscription server. |
-
-### Behavior
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `state` | str | `present` | `present` = register (and optionally attach/repos/release), `absent` = unregister. |
-| `force_register` | bool | `false` | Re-register even if the system is already registered. Unregisters first, then registers again. |
-| `use_sudo` | str/bool | `auto` | `auto` (auto-detect: sudo if non-root), `true` (always), `false` (never). |
+- `activationkey` and `password` are masked (`********`) in `invocation.module_args`, `msg` and `results`, including in error output of subscription-manager. Only the module output is masked: both secrets are command-line arguments of `subscription-manager register`, so the activation key (like the password) is visible in `ps` and in sudo logs on the managed host.
+- `subscription-manager register` only accepts the password as `--password=...` on the command line, which is visible in `ps` and in sudo logs. The module therefore **refuses password authentication when it would run through sudo** and asks for `activationkey` + `org_id`. As root (`use_sudo: false` or already root) the password is passed, still briefly visible to other local users in `ps`; prefer an activation key.
 
 ## Return values
 
+Real output (harness with a fake `subscription-manager`; the key is masked):
+
 ```json
-{
-  "changed": true,
-  "failed": false,
-  "msg": "System registered with RHSM.",
-  "rc": 0,
-  "invocation": {
-    "args": {
-      "state": "present",
-      "username": "admin",
-      "activationkey": "",
-      "org_id": "12345678",
-      "pool": "8a85f98181db5c2c0181db6d12340015",
-      "auto_attach": true,
-      "release": "9.2",
-      "repos": "rhel-9-for-x86_64-baseos-rpms",
-      "server_hostname": "subscription.rhsm.redhat.com",
-      "force_register": false,
-      "use_sudo": "auto"
-    }
-  }
-}
+{"changed": true, "failed": false, "msg": "Subscription state updated.", "rc": 0,
+ "results": ["Registered", "Attached pool abc", "Release set to 9.2"],
+ "invocation": {"module_args": {"activationkey": "********", "org_id": "1", "release": "9.2", "pool_ids": "abc"}}}
 ```
 
-Return values:
+Errors of `register`, `unregister`, `attach` and `release --set` fail the task with the (masked) tool output in `msg` and `rc` 1. Registration is detected with `subscription-manager identity` (exit code 0 = registered), not `status`, so a registered host with an expired or invalid entitlement is not re-registered.
 
-- `changed` (bool) — whether any change occurred
-- `failed` (bool) — whether the operation failed
-- `msg` (str) — human-readable summary (e.g. "System registered with RHSM." or "System already registered.")
-- `rc` (int) — always 0 (module exit code; `subscription-manager` exit codes are reported in `msg` on failure)
-- `invocation` (dict) — original module arguments for callback plugins
+## Sudoers
 
-## Sudo / Privilege Escalation
+Exactly what is run through `sudo -n` (every call, including read-only ones, goes through it because subscription-manager needs root). The `register` line, including the activation key, ends up in the sudo log and in `ps`:
 
-This module handles privilege escalation **internally** — it calls `sudo -n` before every `subscription-manager` command when running as a non-root user. This is the key design difference vs. Ansible's built-in `community.general.redhat_subscription` module:
-
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific `subscription-manager` commands via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /usr/bin/subscription-manager *`
-- ✅ **Non-root users** can manage RHSM subscriptions with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-### `use_sudo` parameter
-
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, bare command if running as root |
-| `true` | Always use `sudo -n`, even if already root |
-| `false` | Never use sudo — run `subscription-manager` directly |
-
-### Example sudoers configuration
-
-```sudo
-# Allow deploy user to manage RHSM without full root access
-deploy ALL=(root) NOPASSWD: /usr/bin/subscription-manager *
+```
+sudo -n subscription-manager identity
+sudo -n subscription-manager register --activationkey=<key> --org=<org> [--serverurl=https://<host>/subscription] [--auto-attach]
+sudo -n subscription-manager unregister
+sudo -n subscription-manager list --consumed
+sudo -n subscription-manager attach --pool=<id> [--quantity=<n>]
+sudo -n subscription-manager release --show
+sudo -n subscription-manager release --set=<release>
 ```
 
-### Playbook usage (no become)
-
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Register with RHSM
-      bash.subscription_manager:
-        username: "{{ rhsm_user }}"
-        password: "{{ rhsm_pass }}"
-        state: present
+```sudoers
+deploy ALL=(root) NOPASSWD: /usr/sbin/subscription-manager identity, /usr/sbin/subscription-manager unregister, /usr/sbin/subscription-manager register --activationkey=* --org=*, /usr/sbin/subscription-manager attach *, /usr/sbin/subscription-manager list --consumed, /usr/sbin/subscription-manager release *
 ```
 
-## State Mapping
+**Warning:** `register *` and `attach *` wildcards let the user register the host to any account/server and change its subscriptions, and the activation key appears in the sudo log. Do not treat this as a low-privilege grant. The path of `subscription-manager` differs between releases (`/usr/sbin` or `/usr/bin`).
 
-| Playbook State | Behavior |
-|---|---|
-| `present` + not registered | Register system, optionally attach pools, set release, enable repos |
-| `present` + already registered | No-op for registration; still reconciles release and repos if specified |
-| `present` + `force_register` + already registered | Unregister first, then re-register with specified options |
-| `absent` + registered | Unregister system from RHSM |
-| `absent` + not registered | No-op |
+## Limitations
 
-## Input validation
+- Idempotency: registration by `identity`; pools by `list --consumed`; release by `release --show`. `auto_attach` is only applied at registration time.
+- With `state: present` on an already registered host (and no `force_register`) the credentials are not needed or checked.
+- Check mode predicts a change (`register` needed / pool or release differing) without calling any mutating command.
+- `identity` is run through sudo: whether it works unprivileged on your RHEL release was not verified.
 
-Inputs are validated before the module touches the host (no sudo, no `subscription-manager`). A failure returns `failed: true` with a message and exit code 1 (failures now exit with rc 1; Ansible still keys off `failed`):
+## Breaking changes
 
-- Unknown parameters: `Unsupported parameter(s): <names>`.
-- `state` must be `present` or `absent`; `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
-- `auto_attach`, `force_register`, `server_insecure` must be booleans (`true/false/yes/no`; as before, only `1`, `yes`, `true`, `True`, `TRUE` mean true, so e.g. `on` is false).
-- With `state=present`: `activationkey` requires `org_id` (`activationkey requires org_id`; checked up front with `force_register=true`, otherwise after the registered check like the credentials). `username`/`password` (or `activationkey`) are only enforced when a registration actually happens, so an already-registered host can still reconcile `release`/`repos` without credentials: with `force_register=true` they are checked up front, otherwise after the registered check (`username and password are required unless activationkey is supplied.`). `state=absent` needs no credentials.
-- `release` must be alphanumeric/dots (e.g. `9`, `9.2`, `7Server`); `server_hostname` must be a valid RFC 1123 hostname with an optional `:port` (1-65535).
-- `pool` and `repos` are comma-separated lists whose items contain no whitespace; no value may contain a newline.
+- `pool` renamed to `pool_ids`; `repos` removed; `server_insecure` and all unlisted brother options now fail with "not supported yet".
+- Password authentication through sudo is refused.
+- Errors of attach / release / unregister are no longer swallowed.
+- Registration is detected via `identity`; plain `sudo` (without `-n`) is never used any more.
+- `invocation.args` is now `invocation.module_args`; secrets are masked and unset options are omitted.

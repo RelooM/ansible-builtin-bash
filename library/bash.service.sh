@@ -110,12 +110,12 @@ ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
 # ansible-module: bash.service
 # description: Manages a systemd unit's runtime state and/or enablement —
-#   pure-Bash replacement for ansible.builtin.service.
-#   Callable as `bash.service:` in Ansible playbooks. Calls sudo -n internally
-#   when running as non-root (no Ansible become needed).
+#   pure-Bash replacement for ansible.builtin.service (systemd only).
+#   Callable as `bash.service:`. Calls sudo -n internally when running as
+#   non-root (no Ansible become needed).
 # options:
 #   name:
-#     description: Unit name, e.g. "nginx.service".
+#     description: Unit name, e.g. "nginx" or "nginx.service".
 #     required: true
 #     type: str
 #   state:
@@ -123,23 +123,18 @@ ANSIBLE_ARGS=("$@")
 #     required: false
 #     type: str
 #     choices: [started, stopped, restarted, reloaded]
-#     aliases: [start, stop, restart, reload]
 #   enabled:
 #     description: Whether the unit should be enabled/disabled at boot.
 #     required: false
 #     type: bool
-#   daemon_reload:
-#     description: Run `systemctl daemon-reload` before other operations.
-#     required: false
-#     type: bool
-#     default: false
 #   use_sudo:
 #     description: Sudo policy — auto (sudo -n when non-root), true (force), false (never).
 #     required: false
 #     type: str
 #     default: "auto"
+# Not supported yet (fail with a message): arguments (args), pattern, runlevel, sleep, use.
 #
-# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.args.
+# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.module_args.
 set -uo pipefail
 
 MODULE_NAME="bash.service"
@@ -150,7 +145,6 @@ RC=0
 NAME=""
 STATE=""
 ENABLED=""
-DAEMON_RELOAD=false
 STATE_CHANGED=false
 ENABLE_CHANGED=false
 USE_SUDO="auto"
@@ -161,26 +155,22 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
+jq_bool() { case "$1" in true|false) printf '%s' "$1" ;; *) jq_safe "$1" ;; esac; }
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
-# Detect sudo prefix from use_sudo + EUID. Uses passwordless sudo (-n) to avoid
-# blocking on a password prompt; falls back to plain sudo only when forced.
+# Always passwordless sudo (-n): never blocks on a password prompt.
 detect_sudo() {
   SUDO_PREFIX=""
   case "$USE_SUDO" in
-    false) SUDO_PREFIX="" ;;
-    true)  SUDO_PREFIX="sudo" ;;
-    auto|*)
-      if [ "$(id -u)" -ne 0 ]; then
-        if command_exists sudo; then
-          if sudo -n true >/dev/null 2>&1; then SUDO_PREFIX="sudo -n"; else SUDO_PREFIX="sudo"; fi
-        else
-          FAILED=true; MSG="Running as non-root but sudo is unavailable. Install sudo or set use_sudo=false."; emit_result
-        fi
+    false) ;;
+    true|auto)
+      if [ "$USE_SUDO" = true ] || [ "$(id -u)" -ne 0 ]; then
+        if command_exists sudo; then SUDO_PREFIX="sudo -n"
+        else FAILED=true; MSG="sudo is required (use_sudo=$USE_SUDO) but not found. Install sudo or set use_sudo=false."; emit_result; fi
       fi ;;
   esac
 }
@@ -200,11 +190,10 @@ emit_result() {
   out+=",\"rc\": $RC"
   out+=",\"state_changed\": $STATE_CHANGED"
   out+=",\"enabled_changed\": $ENABLE_CHANGED"
-  out+=",\"invocation\": {\"args\": {"
+  out+=",\"invocation\": {\"module_args\": {"
   out+="\"name\": $(jq_safe "$NAME")"
-  out+=",\"state\": $(jq_safe "$STATE")"
-  out+=",\"enabled\": $(jq_safe "$ENABLED")"
-  out+=",\"daemon_reload\": $(jq_safe "$DAEMON_RELOAD")"
+  [ -n "$STATE" ] && out+=",\"state\": $(jq_safe "$STATE")"
+  [ -n "$ENABLED" ] && out+=",\"enabled\": $(jq_bool "$ENABLED")"
   out+=",\"use_sudo\": $(jq_safe "$USE_SUDO")"
   out+="}}"
   out+="}"
@@ -213,23 +202,10 @@ emit_result() {
   exit 0
 }
 
-# ---- Parse arguments ----
-# Dual contract: prefer positional key=value ($@); if ARGS_JSON env is set and
-# no positional args were given, parse the JSON object as key=value pairs.
-if [ "$#" -eq 0 ] && [ -n "${ARGS_JSON:-}" ]; then
-  # Best-effort JSON->kv using jq if available, else a tolerant grep fallback.
-  if command_exists jq; then
-    while IFS== read -r k v; do
-      [ -n "$k" ] || continue
-      set -- "$@" "$k=$v"
-    done < <(printf '%s' "$ARGS_JSON" | jq -r 'to_entries[] | "\(.key)=\(.value)"' 2>/dev/null)
-  else
-    for kv in $(printf '%s' "$ARGS_JSON" | grep -o '"[a-zA-Z_]*"[[:space:]]*:[[:space:]]*"[^"]*"' | sed -E 's/"([a-zA-Z_]*)"[[:space:]]*:[[:space:]]*"([^"]*)"/\1=\2/'); do
-      set -- "$@" "$kv"
-    done
-  fi
-fi
+# ---- Parse and validate input (before any host access) ----
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
+_unknown=""
 for arg in "$@"; do
   case "$arg" in
     *=*) key="${arg%%=*}"; val="${arg#*=}" ;;
@@ -239,37 +215,24 @@ for arg in "$@"; do
     name) NAME="$val" ;;
     state) STATE="$val" ;;
     enabled) ENABLED="$val" ;;
-    daemon_reload) DAEMON_RELOAD="$val" ;;
     use_sudo) USE_SUDO="$val" ;;
-  esac
-done
-
-# ---- Validate input (before any host access) ----
-_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
-
-_unknown=""
-for _a in "$@"; do
-  case "${_a%%=*}" in
-    name|state|enabled|daemon_reload|use_sudo) ;;
-    *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
+    # Brother options not implemented (this module is systemd-only).
+    arguments|args|pattern|runlevel|sleep|use)
+      FAILED=true; MSG="$key is not supported yet (see docs/COVERAGE.md)"; emit_result ;;
+    *) _unknown+="${_unknown:+, }$key" ;;
   esac
 done
 if [ -n "$_unknown" ]; then
   FAILED=true; MSG="Unsupported parameter(s): $_unknown"; emit_result
 fi
 
-for _b in ENABLED DAEMON_RELOAD; do
-  _v="${!_b}"
-  if [ -n "$_v" ] && [ "$_v" != "null" ]; then
-    _n="$(_norm_bool "$_v")"
-    if [ "$_n" = INVALID ]; then
-      FAILED=true; MSG="${_b,,} must be a boolean (true/false/yes/no); got '$_v'"; emit_result
-    fi
-    printf -v "$_b" '%s' "$_n"
+if [ -n "$ENABLED" ]; then
+  _n="$(_norm_bool "$ENABLED")"
+  if [ "$_n" = INVALID ]; then
+    FAILED=true; MSG="enabled must be a boolean (true/false/yes/no); got '$ENABLED'"; emit_result
   fi
-done
-[ "$ENABLED" = "null" ] && ENABLED=""
-[ -z "$DAEMON_RELOAD" ] && DAEMON_RELOAD=false
+  ENABLED="$_n"
+fi
 
 case "${USE_SUDO,,}" in
   auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
@@ -279,24 +242,19 @@ case "${USE_SUDO,,}" in
 esac
 
 case "$STATE" in
-  started|start) STATE="started" ;;
-  stopped|stop) STATE="stopped" ;;
-  restarted|restart) STATE="restarted" ;;
-  reloaded|reload) STATE="reloaded" ;;
-  "") STATE="" ;;
-  *) FAILED=true; MSG="state must be one of: started, stopped, restarted, reloaded, start, stop, restart, reload; got '$STATE'"; emit_result ;;
+  started|stopped|restarted|reloaded|"") ;;
+  *) FAILED=true; MSG="state must be one of: started, stopped, restarted, reloaded; got '$STATE'"; emit_result ;;
 esac
 
-# daemon_reload is a global command and does not require a name.
-if [ -z "$NAME" ] && [ "$DAEMON_RELOAD" != "true" ]; then
+if [ -z "$NAME" ]; then
   FAILED=true; MSG="name is required"; emit_result
 fi
 if [[ "$NAME" =~ [[:space:]] ]]; then
   FAILED=true; MSG="name must be a unit name without whitespace; got '$NAME'"; emit_result
 fi
 
-if [ -z "$STATE" ] && [ -z "$ENABLED" ] && [ "$DAEMON_RELOAD" != "true" ]; then
-  FAILED=true; MSG="one of state, enabled, daemon_reload is required"; emit_result
+if [ -z "$STATE" ] && [ -z "$ENABLED" ]; then
+  FAILED=true; MSG="one of state, enabled is required"; emit_result
 fi
 
 detect_sudo
@@ -306,51 +264,50 @@ if ! command_exists systemctl; then
 fi
 
 # ---- Apply ----
-if [ "$DAEMON_RELOAD" = "true" ]; then
-  run_cmd $SUDO_PREFIX systemctl daemon-reload
-  [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="daemon-reload failed: $RUN_STDOUT"; emit_result; }
-  CHANGED=true
-fi
+# Read-only queries (is-active, is-enabled) run without sudo.
+is_active=false
+systemctl is-active --quiet "$NAME" 2>/dev/null && is_active=true
 
 case "$STATE" in
   started)
-    if ! $SUDO_PREFIX systemctl is-active --quiet "$NAME"; then
+    if [ "$is_active" = false ]; then
       run_cmd $SUDO_PREFIX systemctl start "$NAME"
-      [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="start failed: $RUN_STDOUT"; emit_result; }
+      [ "$RUN_RC" -eq 0 ] || { FAILED=true; RC=$RUN_RC; MSG="start failed: $RUN_STDOUT"; emit_result; }
       STATE_CHANGED=true; CHANGED=true
     fi
     ;;
   stopped)
-    if $SUDO_PREFIX systemctl is-active --quiet "$NAME"; then
+    if [ "$is_active" = true ]; then
       run_cmd $SUDO_PREFIX systemctl stop "$NAME"
-      [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="stop failed: $RUN_STDOUT"; emit_result; }
+      [ "$RUN_RC" -eq 0 ] || { FAILED=true; RC=$RUN_RC; MSG="stop failed: $RUN_STDOUT"; emit_result; }
       STATE_CHANGED=true; CHANGED=true
     fi
     ;;
-  restarted)
-    run_cmd $SUDO_PREFIX systemctl restart "$NAME"
-    [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="restart failed: $RUN_STDOUT"; emit_result; }
-    STATE_CHANGED=true; CHANGED=true
-    ;;
-  reloaded)
-    run_cmd $SUDO_PREFIX systemctl reload-or-restart "$NAME"
-    [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="reload failed: $RUN_STDOUT"; emit_result; }
+  restarted|reloaded)
+    # Same as ansible.builtin.service: a unit that is not running is started.
+    if [ "$is_active" = false ]; then _act=start
+    elif [ "$STATE" = restarted ]; then _act=restart
+    else _act=reload; fi
+    run_cmd $SUDO_PREFIX systemctl "$_act" "$NAME"
+    [ "$RUN_RC" -eq 0 ] || { FAILED=true; RC=$RUN_RC; MSG="$_act failed: $RUN_STDOUT"; emit_result; }
     STATE_CHANGED=true; CHANGED=true
     ;;
   "") : ;;  # no runtime change requested
 esac
 
-if [ -n "$ENABLED" ] && [ "$ENABLED" != "null" ]; then
-  norm_enabled=false
-  case "$ENABLED" in true|True|TRUE|1|yes) norm_enabled=true ;; esac
-  is_enabled="$($SUDO_PREFIX systemctl is-enabled "$NAME" 2>/dev/null || echo disabled)"
-  if [ "$norm_enabled" = true ] && [ "$is_enabled" != "enabled" ]; then
+if [ -n "$ENABLED" ]; then
+  # is-enabled prints enabled|enabled-runtime|disabled|static|indirect|masked|...
+  # static/indirect/alias/generated units cannot be (dis)abled: no-op, like the brother.
+  is_enabled_out="$(systemctl is-enabled "$NAME" 2>/dev/null)"
+  case "$is_enabled_out" in enabled|enabled-runtime) cur=true ;; *) cur=false ;; esac
+  case "$is_enabled_out" in static|indirect|alias|generated|transient) cur=skip ;; esac
+  if [ "$ENABLED" = true ] && [ "$cur" = false ]; then
     run_cmd $SUDO_PREFIX systemctl enable "$NAME"
-    [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="enable failed: $RUN_STDOUT"; emit_result; }
+    [ "$RUN_RC" -eq 0 ] || { FAILED=true; RC=$RUN_RC; MSG="enable failed: $RUN_STDOUT"; emit_result; }
     ENABLE_CHANGED=true; CHANGED=true
-  elif [ "$norm_enabled" = false ] && [ "$is_enabled" = "enabled" ]; then
+  elif [ "$ENABLED" = false ] && [ "$cur" = true ]; then
     run_cmd $SUDO_PREFIX systemctl disable "$NAME"
-    [ "$RUN_RC" -eq 0 ] || { FAILED=true; MSG="disable failed: $RUN_STDOUT"; emit_result; }
+    [ "$RUN_RC" -eq 0 ] || { FAILED=true; RC=$RUN_RC; MSG="disable failed: $RUN_STDOUT"; emit_result; }
     ENABLE_CHANGED=true; CHANGED=true
   fi
 fi

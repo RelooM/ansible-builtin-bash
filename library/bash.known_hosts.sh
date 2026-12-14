@@ -108,126 +108,156 @@ if [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]; then
 fi
 ANSIBLE_ARGS=("$@")
 # ---- end args bridge ----
-# Ansible-compatible pure-bash replacement for ansible.builtin.known_hosts
-# Manages SSH known_hosts entries — pure Bash.
+# ansible-module: bash.known_hosts
+# description: Pure-Bash replacement for ansible.builtin.known_hosts. Adds,
+#   replaces or removes host keys in an SSH known_hosts file. Host lookup uses
+#   `ssh-keygen -F` (exact host match incl. comma lists, [host]:port and hashed
+#   entries), like the brother module. Writes go to a temp file next to the
+#   target (same mode/owner) that is renamed over it; sudo -n when needed.
+# options (see docs/bash.known_hosts.md): name (alias host), key, path, hash_host, state, use_sudo
 set -uo pipefail
 
-ARGS_JSON="${ARGS_JSON:-{}}"
+name="" key="" state="present" path_file="~/.ssh/known_hosts" hash_host=false use_sudo="auto"
+have_key=false S=""
 
-# Read an option: first from the Ansible args file (key=value, loaded by the
-# bridge above), then from the legacy ARGS_JSON env var.
-_get() {
-  local key="$1" def="${2:-}" v="" a
-  for a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do
-    case "$a" in "$key="*) v="${a#*=}" ;; esac
-  done
-  if [ -z "$v" ] && [ -n "${ARGS_JSON:-}" ]; then
-    v="$(printf '%s' "$ARGS_JSON" | grep -o "\"$key\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -1 | sed -E "s/.*:[[:space:]]*\"//; s/\"$//")" || true
-  fi
-  [ -z "$v" ] && printf '%s' "$def" || printf '%s' "$v"
-}
-
-name="$(_get name "")"
-key="$(_get key "")"
-state="$(_get state "present")"
-path_file="$(_get path "${HOME:-/root}/.ssh/known_hosts")"
-hash_host="$(_get hash_host "false")"
-
-use_sudo="$(_get use_sudo "auto")"
-
-# ---- Validate input (before any host access) ----
-_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
-_jesc() {
+_jstr() {
   local s="$1"
-  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
-  printf '%s' "$s"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
+  printf '"%s"' "$s"
 }
-_vfail() { echo "{\"failed\":true,\"msg\":\"$(_jesc "$1")\"}"; exit 1; }
+_emit() {  # _emit <changed> <failed> <msg>
+  local k=null; [ "$have_key" = true ] && k="$(_jstr "$key")"
+  printf '{"changed": %s, "failed": %s, "msg": %s, "name": %s, "path": %s, "state": %s, "invocation": {"module_args": {"name": %s, "key": %s, "path": %s, "hash_host": %s, "state": %s, "use_sudo": %s}}}\n' \
+    "$1" "$2" "$(_jstr "$3")" "$(_jstr "$name")" "$(_jstr "$path_file")" "$(_jstr "$state")" \
+    "$(_jstr "$name")" "$k" "$(_jstr "$path_file")" "$hash_host" "$(_jstr "$state")" "$(_jstr "$use_sudo")"
+  [ "$2" = true ] && exit 1
+  exit 0
+}
+_fail() { _emit false true "$1"; }
+_norm_bool() { case "${1,,}" in true|yes|on|1) echo true;; false|no|off|0) echo false;; *) echo INVALID;; esac; }
 
-# Unknown parameters: key=value args plus keys of the ARGS_JSON env var.
-_keys=()
-for _a in ${ANSIBLE_ARGS[@]+"${ANSIBLE_ARGS[@]}"}; do _keys+=("${_a%%=*}"); done
-if [ -n "${ARGS_JSON:-}" ]; then
-  while IFS= read -r _k; do
-    [ -n "$_k" ] && _keys+=("$_k")
-  done < <(printf '%s' "$ARGS_JSON" | tr '\n\r\t' '   ' | grep -oE '"[A-Za-z_][A-Za-z0-9_-]*"[[:space:]]*:' | sed -E 's/^"//; s/"[[:space:]]*:$//')
-fi
-_unknown=()
-for _k in ${_keys[@]+"${_keys[@]}"}; do
-  case "$_k" in
-    name|key|state|path|hash_host|use_sudo|_ansible_*) ;;
-    *) _unknown+=("$_k") ;;
+# ---- Parse + validate (before any host access) ----
+_unknown="" _hh=""
+for arg in "$@"; do
+  case "$arg" in *=*) k="${arg%%=*}"; v="${arg#*=}" ;; *) continue ;; esac
+  case "$k" in
+    name|host) name="$v" ;;
+    key) key="$v"; have_key=true ;;
+    path) path_file="$v" ;;
+    hash_host) _hh="$v" ;;
+    state) state="$v" ;;
+    use_sudo) use_sudo="$v" ;;
+    *) _unknown+="${_unknown:+, }$k" ;;
   esac
 done
-if [ ${#_unknown[@]} -gt 0 ]; then
-  _u="${_unknown[*]}"
-  _vfail "Unsupported parameter(s): ${_u// /, }"
+[ -z "$_unknown" ] || _fail "Unsupported parameter(s): $_unknown"
+if [ -n "$_hh" ]; then
+  hash_host="$(_norm_bool "$_hh")"
+  [ "$hash_host" != INVALID ] || { hash_host=false; _fail "hash_host must be a boolean (true/false/yes/no); got '$_hh'"; }
 fi
-
-[ -n "$name" ] || _vfail "name is required"
-if [[ "$name" =~ [[:space:]] ]]; then
-  _vfail "name must be a host name without whitespace; got '$name'"
-fi
-
-case "$state" in
-  present|absent) ;;
-  *) _vfail "state must be one of: present, absent; got '$state'" ;;
-esac
-
+[ -n "$name" ] || _fail "name is required"
+name="${name,,}"   # the brother lower-cases the host name
+[[ ! "$name" =~ [[:space:]] ]] || _fail "name must be a host name without whitespace; got '$name'"
+case "$state" in present|absent) ;; *) _fail "state must be one of: present, absent; got '$state'" ;; esac
 case "${use_sudo,,}" in
-  auto|true|false|yes|no) ;;
-  *) _vfail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
+  auto|true|false) use_sudo="${use_sudo,,}" ;; yes) use_sudo=true ;; no) use_sudo=false ;;
+  *) _fail "use_sudo must be one of: auto, true, false, yes, no; got '$use_sudo'" ;;
 esac
-
-_n="$(_norm_bool "$hash_host")"
-[ "$_n" = INVALID ] && _vfail "hash_host must be a boolean (true/false/yes/no); got '$hash_host'"
-hash_host="$_n"
-
 if [[ "$path_file" != /* && "$path_file" != "~/"* ]]; then
-  _vfail "path must be an absolute path or start with '~/'; got '$path_file'"
+  _fail "path must be an absolute path or start with '~/'; got '$path_file'"
 fi
 case "$path_file" in "~/"*) path_file="${HOME:-/root}/${path_file#\~/}" ;; esac
+[[ "$path_file" != *$'\n'* ]] || _fail "path must be a single line"
 
-if [ "$state" = "present" ] && [ -z "$key" ]; then
-  _vfail "key is required when state=present"
-fi
+[ "$state" = absent ] || [ -n "$key" ] || _fail "key is required when state=present"
 if [ -n "$key" ]; then
-  # `ssh-keyscan` output is '<host> <type> <base64>': drop a leading host token
-  # equal to name so the entry written below is '<name> <type> <base64>'.
-  if [[ "$key" == "$name "* ]] && [[ "${key#"$name "}" =~ ^(ssh-|ecdsa-sha2-|sk-) ]]; then
-    key="${key#"$name "}"
-  fi
-  if [[ "$key" == *$'\n'* ]] || ! [[ "$key" =~ ^(ssh-|ecdsa-sha2-|sk-)[A-Za-z0-9@._-]+\ [A-Za-z0-9+/]{16,}={0,3}(\ .*)?$ ]]; then
-    _vfail "key must be an OpenSSH public key line '<type> <base64> [comment]' on a single line; got '$key'"
+  [[ "$name" != *,* ]] || _fail "Comma separated list of names is not supported. Please pass a single name to lookup in the known_hosts file."
+  # A bare '<type> <base64> [comment]' key gets the host field prepended
+  # (convenience; the brother expects '<host> <type> <base64>').
+  [[ "$key" =~ ^(ssh-|ecdsa-sha2-|sk-) ]] && key="$name $key"
+  if [[ "$key" == *$'\n'* ]] || ! [[ "$key" =~ ^[^[:space:]]+\ (ssh-|ecdsa-sha2-|sk-)[A-Za-z0-9@._-]+\ [A-Za-z0-9+/]{16,}={0,3}(\ .*)?$ ]]; then
+    _fail "key must be a single-line known_hosts entry '[<host>] <type> <base64> [comment]'; got '$key'"
   fi
 fi
 
-[ "${ANSIBLE_CHECK_MODE:-false}" = true ] || mkdir -p "$(dirname "$path_file")" 2>/dev/null
+command -v ssh-keygen >/dev/null 2>&1 || _fail "ssh-keygen is required (package openssh-client / openssh-clients)"
+case "$use_sudo" in
+  true) S="sudo -n" ;;
+  auto) [ "$(id -u)" -eq 0 ] || [ -w "$(dirname -- "$path_file")" ] || S="sudo -n" ;;
+esac
 
-# Build the entry line (optionally hashed host)
-entry="$name $key"
-if [ "$hash_host" = "true" ]; then
-  hashed="$(printf '%s' "$name" | sha1sum | awk '{print $1}')"
-  entry="|1|$(printf '%s' "$hashed" | base64 2>/dev/null || printf '%s' "$hashed")| $key"
+W="$(mktemp -d "${TMPDIR:-/tmp}/bash.known_hosts.XXXXXX")" || _fail "cannot create a temp directory"
+trap 'rm -rf "$W"' EXIT
+
+entry="$key"
+if [ -n "$key" ]; then
+  if [ "$hash_host" = true ]; then
+    printf '%s\n' "$key" > "$W/h"
+    ssh-keygen -H -f "$W/h" >/dev/null 2>&1 || _fail "ssh-keygen -H failed to hash the host name"
+    entry="$(cat "$W/h")"
+  fi
+  printf '%s\n' "$entry" > "$W/k"
+  [ -n "$(ssh-keygen -F "$name" -f "$W/k" 2>/dev/null)" ] || _fail "Host parameter does not match hashed host field in supplied key"
 fi
 
-if [ "$state" = "absent" ]; then
-  if grep -qF -- "$name" "$path_file" 2>/dev/null; then
-    # grep -v exits 1 when ALL lines are filtered out (empty output); do NOT gate
-    # mv on its exit status or the single-line file would never be truncated.
-    if ! [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then
-      grep -vF -- "$name" "$path_file" > "${path_file}.tmp" 2>/dev/null || true
-      mv "${path_file}.tmp" "$path_file"
-    fi
-    echo "{\"changed\":true,\"name\":\"$(_jesc "$name")\",\"state\":\"absent\",\"path\":\"$(_jesc "$path_file")\",\"invocation\":{\"module_args\":{\"name\":\"$(_jesc "$name")\",\"state\":\"$(_jesc "$state")\"}}}"
-  else
-    echo "{\"changed\":false,\"name\":\"$(_jesc "$name")\",\"state\":\"absent\",\"path\":\"$(_jesc "$path_file")\",\"invocation\":{\"module_args\":{\"name\":\"$(_jesc "$name")\",\"state\":\"$(_jesc "$state")\"}}}"
-  fi
+# ---- Read the file (as user when readable) and look the host up ----
+exists=false
+if [ -e "$path_file" ] || { [ -n "$S" ] && $S test -e "$path_file" 2>/dev/null; }; then
+  exists=true
+  if [ -r "$path_file" ]; then cat -- "$path_file" > "$W/src" || _fail "Failed to read $path_file"
+  else $S cat -- "$path_file" > "$W/src" 2>"$W/err" || _fail "Failed to read $path_file: $(cat "$W/err")"; fi
 else
-  if grep -qF "$entry" "$path_file" 2>/dev/null; then
-    echo "{\"changed\":false,\"name\":\"$(_jesc "$name")\",\"state\":\"present\",\"path\":\"$(_jesc "$path_file")\",\"invocation\":{\"module_args\":{\"name\":\"$(_jesc "$name")\",\"state\":\"$(_jesc "$state")\"}}}"
-  else
-    [ "${ANSIBLE_CHECK_MODE:-false}" = true ] || printf '%s\n' "$entry" >> "$path_file"
-    echo "{\"changed\":true,\"name\":\"$(_jesc "$name")\",\"state\":\"present\",\"path\":\"$(_jesc "$path_file")\",\"invocation\":{\"module_args\":{\"name\":\"$(_jesc "$name")\",\"state\":\"$(_jesc "$state")\"}}}"
-  fi
+  : > "$W/src"
 fi
+found=false replace=false found_line="" all_lines=""
+ssh-keygen -F "$name" -f "$W/src" > "$W/f" 2>"$W/err"; rc=$?
+if [ -s "$W/f" ]; then
+  found=true
+  # new entry normalised to "host type key" (comment dropped)
+  read -r nh nt nk _ <<<"$entry"
+  ln=""
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    if [[ "$l" =~ ^#\ Host\ .*\ found:\ line\ ([0-9]+) ]]; then ln="${BASH_REMATCH[1]}"; all_lines+=" $ln"; continue; fi
+    [ -n "$key" ] && [ -z "$found_line" ] || continue
+    read -r fh ft fk _ <<<"$l"
+    [[ "$nh" == "|1|"* && "$fh" == "|1|"* ]] && nh="$fh"   # keep an existing hash
+    if [ "$nh $nt $nk" = "$fh $ft $fk" ]; then found_line="$ln"; replace=false; break
+    elif [ "$nt" = "$ft" ]; then found_line="$ln"; replace=true; fi
+  done < "$W/f"
+  if [ -n "$key" ] && [ -z "$found_line" ]; then replace=true; fi
+elif [ "$rc" -gt 1 ] || [ -s "$W/err" ]; then
+  _fail "ssh-keygen failed (rc=$rc, stderr='$(cat "$W/err")')"
+fi
+
+# ---- Decide ----
+drop=""
+if [ "$state" = present ]; then
+  if [ "$found" = true ] && [ "$replace" = false ]; then _emit false false ""; fi
+  drop="$found_line"
+elif [ -n "$key" ]; then
+  [ -n "$found_line" ] || _emit false false ""
+  drop="$found_line"
+else
+  [ "$found" = true ] || _emit false false ""
+  drop="$all_lines"
+fi
+[ "${ANSIBLE_CHECK_MODE:-false}" = true ] && _emit true false ""
+
+# ---- Write: temp file next to the target, same mode/owner, atomic rename ----
+DROP="$drop" awk 'BEGIN { n = split(ENVIRON["DROP"], a, " "); for (i = 1; i <= n; i++) d[a[i]] = 1 }
+  !(FNR in d)' "$W/src" > "$W/new" || _fail "awk failed"
+[ "$state" = present ] && printf '%s\n' "$entry" >> "$W/new"
+
+real="$(readlink -f -- "$path_file" 2>/dev/null || printf '%s' "$path_file")"
+dir="$(dirname -- "$real")" base="$(basename -- "$real")"
+t="$($S mktemp "$dir/.$base.XXXXXX" 2>"$W/err")" || _fail "Failed to write to file $path_file: $(cat "$W/err")"
+_wfail() { $S rm -f -- "$t" 2>/dev/null; _fail "Failed to write to file $path_file: $1"; }
+if [ "$exists" = true ]; then
+  $S cp -p -- "$real" "$t" 2>"$W/err" || _wfail "$(cat "$W/err")"
+else
+  $S chmod "$(printf '%04o' $((0666 & ~$(umask))))" -- "$t" 2>"$W/err" || _wfail "$(cat "$W/err")"
+fi
+$S tee -- "$t" < "$W/new" > /dev/null 2>"$W/err" || _wfail "$(cat "$W/err")"
+$S mv -f -- "$t" "$real" 2>"$W/err" || _wfail "$(cat "$W/err")"
+_emit true false ""

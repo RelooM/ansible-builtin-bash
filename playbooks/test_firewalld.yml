@@ -46,10 +46,25 @@
       when: not fw_available
 
     # ---- Negative tests: bad input must be rejected before any change ----
+    - name: NEG bash.firewalld — state is required (brother has no default)
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        permanent: true
+      register: neg_nostate
+      ignore_errors: true
+    - name: NEG ASSERT — missing state rejected
+      ansible.builtin.assert:
+        that:
+          - neg_nostate is failed
+          - neg_nostate is not changed
+          - "'state is required' in neg_nostate.msg"
+        quiet: true
+
     - name: NEG bash.firewalld — rejects bad state
       bash.firewalld:
         service: "nonexistent-neg-test"
         state: "bogus"
+        permanent: true
       register: neg_state
       ignore_errors: true
     - name: NEG ASSERT — bad state rejected
@@ -58,12 +73,61 @@
           - neg_state is failed
           - neg_state is not changed
           - "'state must be one of:' in neg_state.msg"
-        fail_msg: "expected validation failure, got: {{ neg_state }}"
         quiet: true
+
+    - name: NEG bash.firewalld — zone operations (state=present) are not supported yet
+      bash.firewalld:
+        zone: "nonexistent-neg-zone"
+        state: present
+        permanent: true
+      register: neg_present
+      ignore_errors: true
+    - name: NEG ASSERT — state=present rejected as not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_present is failed
+          - neg_present is not changed
+          - "neg_present.msg == 'state=present is not supported yet (see docs/COVERAGE.md)'"
+        quiet: true
+
+    - name: NEG bash.firewalld — brother option not supported yet
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        state: enabled
+        permanent: true
+        timeout: 30
+      register: neg_timeout
+      ignore_errors: true
+    - name: NEG ASSERT — timeout rejected as not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_timeout is failed
+          - neg_timeout is not changed
+          - "neg_timeout.msg == 'timeout is not supported yet (see docs/COVERAGE.md)'"
+        quiet: true
+
+    # Brother: neither permanent nor immediate -> immediate=true (runtime layer only).
+    - name: bash.firewalld — neither permanent nor immediate defaults to immediate (check mode)
+      bash.firewalld:
+        service: "{{ fw_service }}"
+        zone: "{{ fw_zone }}"
+        state: enabled
+      check_mode: true
+      register: fw_nolayer
+      when: fw_available
+    - name: ASSERT — only the runtime layer is touched
+      ansible.builtin.assert:
+        that:
+          - fw_nolayer is not failed
+          - fw_nolayer.results | select('search', 'runtime') | list | length == 1
+          - fw_nolayer.results | select('search', 'permanent') | list | length == 0
+        quiet: true
+      when: fw_available
 
     - name: NEG bash.firewalld — rejects non-boolean permanent
       bash.firewalld:
         service: "nonexistent-neg-test"
+        state: enabled
         permanent: "maybe"
       register: neg_perm
       ignore_errors: true
@@ -73,13 +137,28 @@
           - neg_perm is failed
           - neg_perm is not changed
           - "'permanent must be a boolean' in neg_perm.msg"
-        fail_msg: "expected validation failure, got: {{ neg_perm }}"
+        quiet: true
+
+    - name: NEG bash.firewalld — rejects offline without permanent
+      bash.firewalld:
+        service: "nonexistent-neg-test"
+        state: enabled
+        immediate: true
+        offline: true
+      register: neg_offimm
+      ignore_errors: true
+    - name: NEG ASSERT — offline without permanent rejected
+      ansible.builtin.assert:
+        that:
+          - neg_offimm is failed
+          - "'offline cannot be enabled unless permanent changes are allowed' in neg_offimm.msg"
         quiet: true
 
     - name: NEG bash.firewalld — rejects malformed port
       bash.firewalld:
         port: "80"
         state: "disabled"
+        permanent: true
       register: neg_port
       ignore_errors: true
     - name: NEG ASSERT — malformed port rejected
@@ -88,84 +167,13 @@
           - neg_port is failed
           - neg_port is not changed
           - "'port must be <port>' in neg_port.msg"
-        fail_msg: "expected validation failure, got: {{ neg_port }}"
-        quiet: true
-
-    - name: NEG bash.firewalld — rejects port out of range
-      bash.firewalld:
-        port: "70000/tcp"
-      register: neg_portrange
-      ignore_errors: true
-    - name: NEG ASSERT — port out of range rejected
-      ansible.builtin.assert:
-        that:
-          - neg_portrange is failed
-          - neg_portrange is not changed
-          - "'port must be between 1 and 65535' in neg_portrange.msg"
-        fail_msg: "expected validation failure, got: {{ neg_portrange }}"
-        quiet: true
-
-    - name: NEG bash.firewalld — rejects reversed port range
-      bash.firewalld:
-        port: "200-100/tcp"
-      register: neg_portorder
-      ignore_errors: true
-    - name: NEG ASSERT — reversed port range rejected
-      ansible.builtin.assert:
-        that:
-          - neg_portorder is failed
-          - neg_portorder is not changed
-          - "'start must be <= end' in neg_portorder.msg"
-        fail_msg: "expected validation failure, got: {{ neg_portorder }}"
-        quiet: true
-
-    - name: NEG bash.firewalld — rejects malformed forward_port
-      bash.firewalld:
-        forward_port: "bogus"
-      register: neg_fwd
-      ignore_errors: true
-    - name: NEG ASSERT — malformed forward_port rejected
-      ansible.builtin.assert:
-        that:
-          - neg_fwd is failed
-          - neg_fwd is not changed
-          - "'forward_port must be' in neg_fwd.msg"
-        fail_msg: "expected validation failure, got: {{ neg_fwd }}"
-        quiet: true
-
-    - name: NEG bash.firewalld — rejects bad target
-      bash.firewalld:
-        service: "nonexistent-neg-test"
-        target: "bogus"
-      register: neg_target
-      ignore_errors: true
-    - name: NEG ASSERT — bad target rejected
-      ansible.builtin.assert:
-        that:
-          - neg_target is failed
-          - neg_target is not changed
-          - "'target must be one of:' in neg_target.msg"
-        fail_msg: "expected validation failure, got: {{ neg_target }}"
-        quiet: true
-
-    - name: NEG bash.firewalld — rejects non-integer timeout
-      bash.firewalld:
-        service: "nonexistent-neg-test"
-        timeout: "abc"
-      register: neg_timeout
-      ignore_errors: true
-    - name: NEG ASSERT — non-integer timeout rejected
-      ansible.builtin.assert:
-        that:
-          - neg_timeout is failed
-          - neg_timeout is not changed
-          - "'timeout must be a non-negative integer' in neg_timeout.msg"
-        fail_msg: "expected validation failure, got: {{ neg_timeout }}"
         quiet: true
 
     - name: NEG bash.firewalld — rejects zone with whitespace
       bash.firewalld:
         service: "nonexistent-neg-test"
+        state: enabled
+        permanent: true
         zone: "a b"
       register: neg_zone
       ignore_errors: true
@@ -175,12 +183,13 @@
           - neg_zone is failed
           - neg_zone is not changed
           - "'zone must be a name without whitespace' in neg_zone.msg"
-        fail_msg: "expected validation failure, got: {{ neg_zone }}"
         quiet: true
 
     - name: NEG bash.firewalld — rejects bad use_sudo
       bash.firewalld:
         service: "nonexistent-neg-test"
+        state: enabled
+        permanent: true
         use_sudo: "maybe"
       register: neg_sudo
       ignore_errors: true
@@ -190,12 +199,13 @@
           - neg_sudo is failed
           - neg_sudo is not changed
           - "'use_sudo must be one of:' in neg_sudo.msg"
-        fail_msg: "expected validation failure, got: {{ neg_sudo }}"
         quiet: true
 
     - name: NEG bash.firewalld — rejects missing item to manage
       bash.firewalld:
         zone: "public"
+        state: enabled
+        permanent: true
       register: neg_none
       ignore_errors: true
     - name: NEG ASSERT — missing item to manage rejected
@@ -204,13 +214,14 @@
           - neg_none is failed
           - neg_none is not changed
           - "'one of service, port' in neg_none.msg"
-        fail_msg: "expected validation failure, got: {{ neg_none }}"
         quiet: true
 
-    - name: NEG bash.firewalld — rejects unknown parameter
+    - name: NEG bash.firewalld — rejects unknown parameter (forward_port was removed)
       bash.firewalld:
         service: "nonexistent-neg-test"
-        bogus_param: 1
+        state: enabled
+        permanent: true
+        forward_port: "port=80:proto=tcp:toport=8080"
       register: neg_unknown
       ignore_errors: true
     - name: NEG ASSERT — unknown parameter rejected
@@ -218,8 +229,7 @@
         that:
           - neg_unknown is failed
           - neg_unknown is not changed
-          - "'Unsupported parameter(s): bogus_param' in neg_unknown.msg"
-        fail_msg: "expected validation failure, got: {{ neg_unknown }}"
+          - "'Unsupported parameter(s): forward_port' in neg_unknown.msg"
         quiet: true
 
     - name: bash.firewalld — add port {{ fw_port }} (run1, expect changed)
@@ -271,6 +281,82 @@
           - fw_s2 is not changed and fw_s2 is success
         fail_msg: "bash.firewalld test failed"
       when: fw_available
+
+    # masquerade: state x value as in the brother (false + enabled = disable). Self-reverting:
+    # the original permanent and runtime masquerade state is captured first and restored in always.
+    - name: Capture masquerade state in {{ fw_zone }} (runtime)
+      ansible.builtin.command: "firewall-cmd --zone={{ fw_zone }} --query-masquerade"
+      become: true
+      register: fw_masq_rt
+      changed_when: false
+      failed_when: false
+      when: fw_available
+    - name: Capture masquerade state in {{ fw_zone }} (permanent)
+      ansible.builtin.command: "firewall-cmd --permanent --zone={{ fw_zone }} --query-masquerade"
+      become: true
+      register: fw_masq_perm
+      changed_when: false
+      failed_when: false
+      when: fw_available
+
+    - block:
+        - name: bash.firewalld — masquerade baseline off (not asserted)
+          bash.firewalld:
+            masquerade: true
+            zone: "{{ fw_zone }}"
+            state: disabled
+            permanent: true
+            immediate: true
+          failed_when: false
+        - name: bash.firewalld — masquerade true + enabled (expect changed)
+          bash.firewalld:
+            masquerade: true
+            zone: "{{ fw_zone }}"
+            state: enabled
+            permanent: true
+            immediate: true
+          register: fw_m1
+        - name: bash.firewalld — masquerade false + enabled disables it (expect changed)
+          bash.firewalld:
+            masquerade: false
+            zone: "{{ fw_zone }}"
+            state: enabled
+            permanent: true
+            immediate: true
+          register: fw_m2
+        - name: bash.firewalld — masquerade false + enabled again (idempotent)
+          bash.firewalld:
+            masquerade: false
+            zone: "{{ fw_zone }}"
+            state: enabled
+            permanent: true
+            immediate: true
+          register: fw_m3
+        - name: ASSERT — masquerade false disables, then is idempotent
+          ansible.builtin.assert:
+            that:
+              - fw_m1 is changed and fw_m1 is success
+              - fw_m2 is changed and fw_m2 is success
+              - fw_m3 is not changed and fw_m3 is success
+            fail_msg: "bash.firewalld masquerade test failed"
+      when: fw_available
+      always:
+        - name: CLEANUP — restore masquerade (permanent) (always)
+          bash.firewalld:
+            masquerade: true
+            zone: "{{ fw_zone }}"
+            state: "{{ 'enabled' if fw_masq_perm.rc | default(1) == 0 else 'disabled' }}"
+            permanent: true
+          when: fw_available
+          failed_when: false
+        - name: CLEANUP — restore masquerade (runtime) (always)
+          bash.firewalld:
+            masquerade: true
+            zone: "{{ fw_zone }}"
+            state: "{{ 'enabled' if fw_masq_rt.rc | default(1) == 0 else 'disabled' }}"
+            immediate: true
+          when: fw_available
+          failed_when: false
 
     - name: CLEANUP — remove port {{ fw_port }} (always)
       bash.firewalld:

@@ -1,143 +1,59 @@
-# bash.service.sh — Bash Service Module (callable as `bash.service:`)
+# bash.service
 
-## Overview
+Manages a systemd unit's runtime state and boot enablement, callable as **`bash.service:`**. Brother: `ansible.builtin.service`.
 
-A pure Bash replacement for `ansible.builtin.service` — callable as **`bash.service:`** in Ansible playbooks. Manages a systemd unit's runtime state (start/stop/restart/reload) and enablement (enable/disable at boot). Designed for environments with fine-grained sudo policies.
-
-The module delegates to `systemctl` and handles privilege escalation internally via `sudo -n`, so playbooks do not need `become: yes`.
-
-## Usage
-
-```yaml
-- hosts: all
-  tasks:
-    - name: Start and enable nginx
-      bash.service:
-        name: nginx.service
-        state: started
-        enabled: true
-```
+**systemd only.** There is no sysvinit/OpenRC/BSD path (earlier docs claimed a `service` fallback; the code never had one). For systemd-specific options (`masked`, `daemon_reload`, `scope`, ...) use `bash.systemd`.
 
 ## Parameters
 
-### Core
+Status: ✅ implemented, ⏳ not supported yet (module fails with `<option> is not supported yet (see docs/COVERAGE.md)`).
 
-| Parameter | Type | Default | Description |
+| Parameter | Type | Default (brother) | Status |
 |---|---|---|---|
-| `name` | str | — | Unit name, e.g. `nginx.service`. **Required** unless `daemon_reload` alone is used. |
-| `state` | str | — | Desired runtime state: `started`, `stopped`, `restarted`, `reloaded`. |
-| `enabled` | bool | — | Whether the unit should be enabled or disabled at boot. |
+| `name` | str | — (required) | ✅ no whitespace |
+| `state` | str | — | ✅ `started`, `stopped`, `restarted`, `reloaded` |
+| `enabled` | bool | — | ✅ `systemctl enable`/`disable` |
+| `arguments` (alias `args`) | str | `''` | ⏳ |
+| `pattern` | str | — | ⏳ |
+| `runlevel` | str | `default` | ⏳ |
+| `sleep` | int | — | ⏳ |
+| `use` | str | `auto` | ⏳ (always systemd) |
+| `use_sudo` | str | `auto` | module-specific: `auto` (sudo only when not root), `true`, `false` |
 
-### State Aliases
+Removed (not in the brother): `daemon_reload` (use `bash.systemd`), and the `start/stop/restart/reload` state values. The old `ARGS_JSON` environment-variable argument path is gone; arguments come only from Ansible.
 
-| Alias | Resolves to |
-|---|---|
-| `start` | `started` |
-| `stop` | `stopped` |
-| `restart` | `restarted` |
-| `reload` | `reloaded` |
+At least one of `state`, `enabled` is required.
 
-### Control
+Semantics: `started`/`stopped` act only when needed; `restarted` always restarts; `reloaded` always runs plain `systemctl reload`; both start the unit when it is not running. `enabled` is a no-op for `static`, `indirect`, `alias`, `generated` units (they cannot be enabled/disabled; nothing is re-enabled on every run).
 
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `daemon_reload` | bool | `false` | Run `systemctl daemon-reload` before other operations. Can be used alone (without `name`) to reload all unit files. |
-| `use_sudo` | str/bool | `auto` | Sudo policy — see [Sudo](#sudo--privilege-escalation) section. |
+## Examples
 
-### State Mapping
+```yaml
+- bash.service: { name: nginx, state: started, enabled: true }
+- bash.service: { name: nginx, state: reloaded }
+- bash.service: { name: cups, state: stopped, enabled: false }
+```
 
-| State | systemctl Command | Behavior |
-|---|---|---|
-| `started` | `systemctl is-active` → `systemctl start` | Starts only if not already active (idempotent) |
-| `stopped` | `systemctl is-active` → `systemctl stop` | Stops only if currently active (idempotent) |
-| `restarted` | `systemctl restart` | Always restarts (not idempotent) |
-| `reloaded` | `systemctl reload-or-restart` | Reloads config; falls back to restart if no reload method |
+## Return values
 
-## Return Values
+Real output (systemctl stubbed, unit inactive and disabled):
 
 ```json
-{
-  "changed": true,
-  "failed": false,
-  "msg": "Service nginx.service state updated",
-  "rc": 0,
-  "state_changed": true,
-  "enabled_changed": true,
-  "invocation": {
-    "args": {
-      "name": "nginx.service",
-      "state": "started",
-      "enabled": "true",
-      "daemon_reload": "false",
-      "use_sudo": "auto"
-    }
-  }
-}
+{"changed": true,"failed": false,"msg": "Service nginx state updated","rc": 0,"state_changed": true,"enabled_changed": true,"invocation": {"module_args": {"name": "nginx","state": "started","enabled": true,"use_sudo": "auto"}}}
 ```
 
-| Return | Type | Description |
-|---|---|---|
-| `changed` | bool | Whether any change occurred (state or enablement) |
-| `failed` | bool | Whether the operation failed |
-| `msg` | str | Human-readable summary |
-| `rc` | int | Always `0` (module-level exit code) |
-| `state_changed` | bool | Whether the runtime state was changed |
-| `enabled_changed` | bool | Whether the enablement state was changed |
-| `stdout` | str | Raw stdout from systemctl (when present) |
-| `stderr` | str | Raw stderr from systemctl (when present) |
-| `invocation` | dict | Original module arguments for callback plugins |
+On a failing systemctl call: `failed: true`, `rc` = systemctl's exit code, `msg` includes its output.
 
-## Sudo / Privilege Escalation
+## Sudo
 
-This module handles privilege escalation **internally** — it calls `sudo` before every `systemctl` command when running as a non-root user. This is the key design difference vs. Ansible's built-in `service` module:
-
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific `systemctl` commands via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start nginx.service, /usr/bin/systemctl stop nginx.service`
-- ✅ **Non-root users** can manage services with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-### `use_sudo` parameter
-
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, bare systemctl if running as root |
-| `true` | Always use `sudo`, even if already root |
-| `false` | Never use sudo — run systemctl directly |
-
-### Example sudoers configuration
+Queries (`systemctl is-active`, `systemctl is-enabled`) run **without** sudo. Changes run as `sudo -n systemctl <start|stop|restart|reload|enable|disable> <unit>`.
 
 ```sudo
-# Allow deploy user to manage specific services without full root access
-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start nginx.service, /usr/bin/systemctl stop nginx.service, /usr/bin/systemctl restart nginx.service, /usr/bin/systemctl reload nginx.service, /usr/bin/systemctl is-active nginx.service, /usr/bin/systemctl enable nginx.service, /usr/bin/systemctl disable nginx.service, /usr/bin/systemctl is-enabled nginx.service
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start nginx, /usr/bin/systemctl stop nginx, /usr/bin/systemctl restart nginx, /usr/bin/systemctl reload nginx, /usr/bin/systemctl enable nginx, /usr/bin/systemctl disable nginx
 ```
 
-### Playbook usage (no become)
+WARNING: `systemctl *` is root-equivalent (arbitrary units can run arbitrary commands as root). List explicit unit names.
 
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Restart nginx
-      bash.service:
-        name: nginx.service
-        state: restarted
-```
+## Limitations
 
-### Daemon-reload only (no name required)
-
-```yaml
-    - name: Reload systemd after dropping unit file
-      bash.service:
-        daemon_reload: true
-```
-
-## Input validation
-
-Checked before any host access (no sudo, no `systemctl`); failures exit 1 with `failed: true`.
-
-- Unknown parameters are rejected: `Unsupported parameter(s): <keys>`.
-- `state` must be one of `started`, `stopped`, `restarted`, `reloaded` (or the aliases `start`, `stop`, `restart`, `reload`).
-- `enabled` and `daemon_reload` must be booleans (`true/false/yes/no`).
-- `use_sudo` must be `auto`, `true`, `false`, `yes` or `no`.
-- `name` is required (except with `daemon_reload: true`) and must not contain whitespace.
-- At least one of `state`, `enabled`, `daemon_reload` is required.
+systemd only; no `pattern`/`arguments`/`runlevel`/`sleep`/`use`; `masked` is not available (use `bash.systemd`).

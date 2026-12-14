@@ -1,23 +1,38 @@
 # Ansible Bash Modules
 
-A collection of Ansible modules written entirely in **Bash** — no Python, no pip, no virtualenvs. Designed for minimal and embedded Linux systems where standard Ansible builtins can't run.
+A set of Ansible modules written entirely in **Bash** — no Python on the managed host for the modules themselves. They are meant for minimal systems where the Python-based builtins cannot run, and they mirror the options of the Ansible modules they replace (see [Coverage](#coverage): not every option is implemented, and an option that is not implemented makes the module fail instead of being ignored).
 
 [![License: GPL v3](https://img.shields.io/github/license/RelooM/ansible-builtin-bash)](LICENSE)
 ![Built with Bash](https://img.shields.io/badge/built%20with-Bash-1f425f)
-![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20POSIX-lightgrey)
+![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
 [![Modules](https://img.shields.io/badge/modules-24%20pure%20Bash-1f425f)](library)
-![RHEL7 / yum](https://img.shields.io/badge/RHEL%207%20%2F%20yum-supported-blue)
-![Ansible](https://img.shields.io/badge/Ansible-FQCN--ready-000000)
-[![Tested on](https://img.shields.io/badge/tested%20on-AlmaLinux%20%2F%20Ubuntu-blue)](playbooks)
+![EL7](https://img.shields.io/badge/EL7-untested-lightgrey)
+[![Tested on](https://img.shields.io/badge/tested%20on-AlmaLinux%209%2F10%20%C2%B7%20Debian%2012%20%C2%B7%20Ubuntu%2022.04%2F24.04-blue)](#verification)
 
 ## Features
 
-- **Zero runtime dependencies** — Only Bash and standard POSIX tools
-- **Minimal system support** — Embedded Linux, containers, routers, or any system without Python
-- **Internal privilege escalation** — Modules call `sudo -n` themselves. No Ansible `become` required
-- **No `jq` needed** — All JSON output is built with pure Bash string quoting
-- **Ansible-native args bridge** — Modules read the args file ansible-core passes to non-Python modules, including quoted values with spaces, YAML lists and booleans
-- **Check mode** — `--check` / `check_mode: true` reports what would change without touching the host
+- **No Python needed by the modules** — Bash plus ordinary command-line tools (see [Requirements](#requirements)). Note that ansible-core's own `gather_facts`, `copy`, `file` and most other builtins still need Python on the target; set `gather_facts: false` on hosts without it.
+- **Internal privilege escalation** — modules call `sudo -n` themselves, no Ansible `become` needed
+- **No `jq` needed** — JSON output is built with pure Bash string quoting (no module calls `jq`)
+- **Ansible-native args bridge** — modules read the args file ansible-core passes to non-Python modules, including quoted values with spaces, YAML lists and booleans
+- **Check mode** — `--check` / `check_mode: true` skips every command that would modify the host (see [Check Mode](#check-mode) for the cases where a change is assumed)
+- **Loud on unsupported options** — a brother option that is not implemented fails with `<option> is not supported yet (see docs/COVERAGE.md)`; unknown parameters fail with `Unsupported parameter(s): ...`
+
+## Requirements
+
+On the managed host:
+
+| Requirement | Needed by |
+|-------------|-----------|
+| `bash` at `/usr/bin/bash` (the shebang). The code is written for bash 4.2+ (no namerefs) and was only run with bash 5.x | all modules |
+| coreutils (`cat`, `mktemp`, `mv`, `cp`, `chmod`, `tee`, `stat`, `sort`, `tr`, ...), `grep`, `awk` | most modules; `awk` in dpkg, get_url, known_hosts, lineinfile, rpm_key, sysctl, yum_repository |
+| `sed` | apt, subscription_manager |
+| `sudo` (passwordless) when the connecting user is not root | all modules, unless `use_sudo: false` |
+| `curl` | get_url, rpm_key (URL keys), deb822_repository (URL keys; `wget` is used when `curl` is missing) |
+| `gpg` | rpm_key (reads the key ID from the key file) |
+| `ssh-keygen` | known_hosts |
+| `sha1sum` / `sha256sum` / ... (coreutils) | get_url `checksum` |
+| the tool a module drives: `apt`/`dpkg`/`debconf`, `dnf`/`yum`/`rpm`, `systemctl`, `hostnamectl`, `timedatectl`, `firewall-cmd`, `iptables`, `sysctl`, `tuned-adm`, `subscription-manager`, `useradd`/`groupadd`, `shutdown`, `getenforce`/`setenforce` | the corresponding module |
 
 ## Quick Start
 
@@ -27,6 +42,8 @@ cp -r library/ /path/to/your/project/library/
 ansible-playbook -i inventory playbook.yml --module-path /path/to/ansible-bash-modules/library
 # or: export ANSIBLE_LIBRARY=/path/to/ansible-bash-modules/library
 ```
+
+The modules are plain executables named `bash.<name>.sh`; Ansible finds them by file name in the module path and you call them as `bash.<name>:`. There is no collection and no FQCN.
 
 ```yaml
 - hosts: web_servers
@@ -46,93 +63,80 @@ ansible-playbook -i inventory playbook.yml --module-path /path/to/ansible-bash-m
 
 ## All Modules
 
+Every module is documented in [`docs/bash.<name>.md`](docs/) (parameters, return values, the exact commands run through sudo, limitations). Which options of the original Ansible module each one supports is in [`docs/COVERAGE.md`](docs/COVERAGE.md).
+
 ### Package Management
 
 | Module | Distro | Replaces | Description |
 |--------|--------|----------|-------------|
-| `bash.dnf` | 🔴 RHEL/Fedora | `ansible.builtin.dnf` | Install, remove, update, repos, groups, security/bugfix filters, autoremove, download-only. Auto-detects dnf4 vs dnf5 |
-| `bash.yum` | 🔴 RHEL/CentOS 7 | `ansible.builtin.yum` | Install, remove, update, repos, groups, excludes, gpg, cache, autoremove. Auto-detects `yum` (EL7) vs `dnf`; dnf-only flags skipped on legacy yum |
-| `bash.apt` | 🟢 Debian/Ubuntu | `ansible.builtin.apt` | Install, remove, upgrade, dist-upgrade, local `.deb` files, autoremove, purge, cache management, lock timeout |
-| `bash.dpkg` | 🟢 Debian/Ubuntu | `ansible.builtin.dpkg_selections` | Package selection state (`hold`/`install`/`deinstall`/`purge`) and `.deb` file install/remove |
-| `bash.deb822_repository` | 🟢 Debian/Ubuntu | `ansible.builtin.deb822_repository` | Manage deb822 `.sources` files in `/etc/apt/sources.list.d/`. Replaces legacy `apt_repository` |
-| `bash.rpm_key` | 🔴 RHEL/Fedora | `ansible.builtin.rpm_key` | Import and remove RPM GPG keys (`rpm --import`) |
-| `bash.yum_repository` | 🔴 RHEL/Fedora | `ansible.builtin.yum_repository` | Manage `.repo` files in `/etc/yum.repos.d/`. INI-style repo definitions |
-| `bash.subscription_manager` | 🔴 RHEL | `community.general.redhat_subscription` | Register/unregister with RHSM, attach pools, set release, enable repos |
+| `bash.dnf` | 🔴 RHEL/Fedora | `ansible.builtin.dnf` | Install, remove, latest, groups, security/bugfix filters, autoremove, download-only, repo enable/disable. Auto-detects dnf5 / dnf4. Changes are detected by comparing the installed set |
+| `bash.yum` | 🔴 RHEL/CentOS | `ansible.builtin.yum` (ansible-core ≤ 2.16; current ansible-core redirects `yum` to `dnf`) | Same engine as `bash.dnf` with the 2.16 `yum` option set. Picks `dnf5`, then `dnf`, then legacy `yum`. EL7 is untested |
+| `bash.apt` | 🟢 Debian/Ubuntu | `ansible.builtin.apt` | Install, remove, purge, latest, upgrade (`yes`/`safe`/`full`/`dist`), local `.deb`, autoremove, `update_cache` with `cache_valid_time`, `lock_timeout`. Check mode simulates with `apt -s` |
+| `bash.dpkg` | 🟢 Debian/Ubuntu | `ansible.builtin.dpkg_selections` **only** | Package selections (`install`/`hold`/`deinstall`/`purge`). Installing a `.deb` is `bash.apt` with `deb:` |
+| `bash.deb822_repository` | 🟢 Debian/Ubuntu | `ansible.builtin.deb822_repository` | Writes `/etc/apt/sources.list.d/<name>.sources`; installs `signed_by` keys (URL or inline) into `/etc/apt/keyrings` |
+| `bash.rpm_key` | 🔴 RHEL/Fedora | `ansible.builtin.rpm_key` | Import/remove RPM GPG keys from a URL, file or key ID; fingerprint check. Needs `gpg` |
+| `bash.yum_repository` | 🔴 RHEL/Fedora | `ansible.builtin.yum_repository` | Manage `.repo` files (`key = value` format) in `/etc/yum.repos.d` or `reposdir` |
+| `bash.subscription_manager` | 🔴 RHEL | `community.general.redhat_subscription` | Register (activation key or username/password as root) / unregister, attach pools, set release |
 
 ### System Services
 
 | Module | Distro | Replaces | Description |
 |--------|--------|----------|-------------|
-| `bash.systemd` | 🔀 Cross-distro | `ansible.builtin.systemd_service` | systemd unit lifecycle — start, stop, restart, reload, enable, disable, daemon-reload, mask/unmask. System and user scope |
-| `bash.service` | 🔀 Cross-distro | `ansible.builtin.service` | Service wrapper — delegates to `systemctl` (systemd) or `service` (sysvinit/OpenRC). Alias for `bash.systemd` on modern systems |
+| `bash.systemd` | 🔀 systemd hosts | `ansible.builtin.systemd_service` | start/stop/restart/reload, enable/disable, mask/unmask, daemon-reload, `force`, `no_block`, `scope: system\|user` |
+| `bash.service` | 🔀 systemd hosts | `ansible.builtin.service` (**systemd only**) | `state` (started/stopped/restarted/reloaded) and `enabled` through `systemctl`. No sysvinit/OpenRC |
 
 ### System Management
 
 | Module | Distro | Replaces | Description |
 |--------|--------|----------|-------------|
-| `bash.group` | 🔀 Cross-distro | `ansible.builtin.group` | Create, modify, remove groups. Set GID, system groups, non-unique GID, force removal |
-| `bash.user` | 🔀 Cross-distro | `ansible.builtin.user` | Create, modify, remove users. UID, groups, shell, home, password, comment, system users, force removal |
-| `bash.hostname` | 🔀 Cross-distro | `ansible.builtin.hostname` | Set system hostname via `hostnamectl`. Supports static, pretty, transient |
-| `bash.timezone` | 🔀 Cross-distro | `ansible.builtin.timezone` | Set system timezone via `timedatectl set-timezone` |
-| `bash.reboot` | 🔀 Cross-distro | `ansible.builtin.reboot` | Reboot system via `shutdown -r`. Deferred approach: schedules reboot and returns, letting Ansible reconnect |
-| `bash.sysctl` | 🔀 Cross-distro | `ansible.builtin.sysctl` | Manage kernel parameters — runtime (`sysctl -w`) and persistent config files |
-| `bash.tuned` | 🔴 RHEL/Fedora | `community.general.tuned` | Manage tuned performance profiles via `tuned-adm` |
-| `bash.debconf` | 🟢 Debian/Ubuntu | `ansible.builtin.debconf` | Pre-seed debconf database values for non-interactive package installation |
+| `bash.group` | 🔀 Cross-distro | `ansible.builtin.group` | Create, modify GID, remove groups; `system`, `non_unique`, `force` |
+| `bash.user` | 🔀 Cross-distro | `ansible.builtin.user` | Create, modify, remove users: UID, group(s), shell, home, comment, system users, pre-hashed password (`chpasswd -e`), `remove`/`force` |
+| `bash.hostname` | 🔀 systemd hosts | `ansible.builtin.hostname` (**systemd only**) | Set the hostname with `hostnamectl`; other `use` strategies are not supported yet |
+| `bash.timezone` | 🔀 systemd hosts | `community.general.timezone` | Set the timezone with `timedatectl set-timezone`; `hwclock` not supported yet |
+| `bash.reboot` | 🔀 Cross-distro | `ansible.builtin.reboot` (remote part only) | Issues `shutdown -r +N` and returns; **does not wait** for the host. Follow it with `wait_for_connection` |
+| `bash.sysctl` | 🔀 Cross-distro | `ansible.posix.sysctl` | Kernel parameters in a sysctl file (default `/etc/sysctl.conf`), `sysctl -w` / `sysctl -p` |
+| `bash.tuned` | 🔴 RHEL/Fedora | none — no Ansible equivalent | Activate a tuned profile (`tuned-adm profile`), switch tuned off, or use the recommended profile. Own option set |
+| `bash.debconf` | 🟢 Debian/Ubuntu | `ansible.builtin.debconf` | Pre-seed debconf values (`vtype` and `value` required with `question`); passwords are masked in the output |
 
 ### Security & Network
 
 | Module | Distro | Replaces | Description |
 |--------|--------|----------|-------------|
-| `bash.firewalld` | 🔴 RHEL/Fedora | `ansible.posix.firewalld` | Manage firewalld zones, services, ports, rich rules, masquerade, ICMP blocks via `firewall-cmd` |
-| `bash.selinux` | 🔴 RHEL/Fedora | `ansible.posix.selinux` | Manage SELinux mode, policy type, and booleans |
-| `bash.iptables` | 🔀 Cross-distro | `ansible.builtin.iptables` | Manage iptables rules — chain, table, protocol, source/dest, jump target, comment, conntrack. Supports ipv4 and ipv6 |
+| `bash.firewalld` | 🔴 RHEL/Fedora | `ansible.posix.firewalld` | Services, ports, protocols, sources, interfaces, rich rules, masquerade, ICMP blocks via `firewall-cmd` (or `firewall-offline-cmd`). `state` is `enabled`/`disabled` |
+| `bash.selinux` | 🔴 RHEL/Fedora | `ansible.posix.selinux` | `SELINUX=` and `SELINUXTYPE=` in `/etc/selinux/config` (written with `tee`) and runtime `setenforce`. No booleans (that is `seboolean`) |
+| `bash.iptables` | 🔀 Cross-distro | `ansible.builtin.iptables` | Rules with `ctstate`, `comment`, `match`, multiport, ipv4/ipv6, `jump`, NAT options; chain `policy` and `flush`. Idempotent through `iptables -C` |
 
 ### Utilities
 
 | Module | Distro | Replaces | Description |
 |--------|--------|----------|-------------|
-| `bash.known_hosts` | 🔀 Cross-distro | `ansible.builtin.known_hosts` | Manage SSH host keys in `known_hosts` files via `ssh-keygen`. Supports hashed hosts |
-| `bash.get_url` | 🔀 Cross-distro | `ansible.builtin.get_url` | Download a URL to a local destination with atomic move, checksum verification, and mode setting |
-| `bash.lineinfile` | 🔀 Cross-distro | `ansible.builtin.lineinfile` | Ensure a line is present or absent in a file. Supports regex matching, file creation |
+| `bash.known_hosts` | 🔀 Cross-distro | `ansible.builtin.known_hosts` | Add, replace and remove entries with `ssh-keygen` (`hash_host` produces valid hashed entries). Needs `ssh-keygen` |
+| `bash.get_url` | 🔀 Cross-distro | `ansible.builtin.get_url` | Download with `curl` into a temp file next to `dest`, verify `checksum`, then `mv` into place (atomic); `mode`, `force`, `tmp_dest` |
+| `bash.lineinfile` | 🔀 Cross-distro | `ansible.builtin.lineinfile` | Ensure a line is present/absent; `regexp` (POSIX ERE via `awk`) or `search_string`; `create`, `firstmatch` |
+
+## Coverage
+
+The modules implement a subset of the options of the Ansible modules they mirror. Across the 24 modules there are 408 options (406 brother options plus the 2 options of `tuned`, which has no brother): **242 supported, 24 partial, 139 not supported yet, 3 not applicable** to a bash module; 266 of the 405 applicable options (66%) can be used. The coverage differs a lot per module (for example `bash.dnf` 30 of 31, `bash.get_url` 8 of 30). The full per-option tables, the deliberate deviations and a roadmap are in [`docs/COVERAGE.md`](docs/COVERAGE.md); the behaviour changes of this release are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Privilege Escalation
 
-All modules handle `sudo` internally — **no `become: yes`** in your playbooks. When running as non-root, they prefix commands with `sudo -n` (non-interactive). Each module escalates only the specific commands it needs, enabling fine-grained sudoers policies:
+Modules handle `sudo` internally, so no `become:` is needed in your playbooks. Every escalated command is run as `sudo -n` (non-interactive: it fails instead of asking for a password). Read-only queries run without sudo where possible (for example `rpm -q`, `getent`, `systemctl is-active`, `sysctl -n`); some modules retry a refused query with sudo, and `bash.subscription_manager` runs every call through sudo.
 
-```sudo
-# /etc/sudoers.d/ansible-bash-modules
-deploy ALL=(root) NOPASSWD: /usr/bin/dnf install *, /usr/bin/dnf remove *, /usr/bin/dnf update *
-deploy ALL=(root) NOPASSWD: /usr/bin/yum install *, /usr/bin/yum remove *, /usr/bin/yum update *
-deploy ALL=(root) NOPASSWD: /usr/bin/apt-get *, /usr/bin/dpkg -i *
-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl *, /usr/sbin/service *
-deploy ALL=(root) NOPASSWD: /usr/sbin/useradd *, /usr/sbin/userdel *, /usr/sbin/usermod *
-deploy ALL=(root) NOPASSWD: /usr/sbin/groupadd *, /usr/sbin/groupmod *, /usr/sbin/groupdel *
-deploy ALL=(root) NOPASSWD: /usr/bin/firewall-cmd *
-deploy ALL=(root) NOPASSWD: /usr/sbin/iptables *, /usr/sbin/sysctl *
-deploy ALL=(root) NOPASSWD: /usr/bin/hostnamectl *, /usr/bin/timedatectl *
-deploy ALL=(root) NOPASSWD: /usr/sbin/shutdown -r *
-deploy ALL=(root) NOPASSWD: /usr/bin/rpm --import *, /usr/bin/ssh-keygen -R *
-```
-
-Every module supports the `use_sudo` parameter:
+Every module supports the `use_sudo` parameter (`yes`/`no` are accepted as `true`/`false`):
 
 | Value | Behavior |
 |-------|----------|
-| `auto` (default) | Uses `sudo -n` when non-root, bare command when root |
+| `auto` (default) | Uses `sudo -n` when the user is not root, no sudo when root. `bash.get_url` only escalates when the user cannot write the destination or the staging directory; `bash.known_hosts` only when the directory of the file is not writable |
 | `true` | Always uses `sudo -n` |
 | `false` | Never uses sudo |
 
+**About sudoers rules.** Package managers (`apt`, `dnf`, `yum`, `dpkg`), file writes (`tee`, `mv`, `install`, `cp`) and wildcard `systemctl` / `usermod` rules are effectively root-equivalent: whoever may run them can become root. A narrow sudoers file therefore protects against *mistakes*, not against a malicious user of that account. Each module's doc has a "Sudo"/"Sudoers" section that lists the exact commands it runs through `sudo -n` and a sudoers line that covers them; use those as a starting point and treat them as a privileged grant.
+
 ## Playbook Test Suite
 
-There is **one self-reverting test playbook per module** in [`playbooks/`](playbooks/)
-(`test_<module>.yml`). Each plays through a module's arguments/use cases, asserts
-idempotency, and **reverts its own changes** (created users/groups/files are
-removed; stateful changes like hostname/timezone/SELinux/tuned/sysctl are
-restored to their original value). `test_reboot.yml` is gated — it never reboots
-unless you explicitly confirm.
+There is **one self-reverting test playbook per module** in [`playbooks/`](playbooks/) (24 files, `test_<module>.yml`). Each plays through a module's arguments, asserts idempotency, checks the rejections of invalid and not-supported-yet options, and **reverts its own changes** (created users/groups/files are removed; hostname, timezone, SELinux, tuned and sysctl are restored). `test_reboot.yml` is gated: it never reboots unless you confirm.
 
-Full index, invocation styles, and the design pattern are in
-[`playbooks/README.md`](playbooks/README.md). Example:
+Full index and how to run them are in [`playbooks/README.md`](playbooks/README.md). Example, from a checkout on a Linux controller:
 
 ```bash
 ansible-playbook -i inventory playbooks/test_dnf.yml --module-path library --limit redhat
@@ -140,10 +144,7 @@ ansible-playbook -i inventory playbooks/test_dnf.yml --module-path library --lim
 
 ## How Arguments Are Passed
 
-ansible-core runs non-Python modules as `<module> <args_file>`. The args file holds
-`key=value` pairs, with each value quoted by Python's `shlex.quote()`. A shared
-block at the top of every module (the *args bridge*) parses it like a POSIX shell,
-so values with spaces, quotes or regex characters arrive intact. It also:
+ansible-core runs non-Python modules as `<module> <args_file>`. The args file holds `key=value` pairs, with each value quoted by Python's `shlex.quote()`. A shared block at the top of every module (the *args bridge*, identical in all 24 files) parses it like a POSIX shell, so values with spaces, quotes or regex characters arrive intact. It also:
 
 | Ansible sends | Module receives |
 |---------------|-----------------|
@@ -153,21 +154,21 @@ so values with spaces, quotes or regex characters arrive intact. It also:
 | `None` (null option) | option omitted, so the module default applies |
 | `_ansible_check_mode=True` | `ANSIBLE_CHECK_MODE=true` |
 
-Modules can still be run by hand with plain arguments, e.g.
-`bash library/bash.group.sh name=deploy state=present`.
+Modules can still be run by hand with plain arguments, e.g. `bash library/bash.group.sh name=deploy state=present`.
 
 ## Check Mode
 
-All modules support check mode. In check mode they run their read-only queries,
-skip every command that would modify the host, and return `changed: true` when a
-change would have been made. Where the outcome cannot be known without acting, a
-module assumes a change: `bash.rpm_key` without `key_id`,
-`bash.subscription_manager` registration, `state: latest` package updates, and
-`bash.reboot`.
+All modules support check mode: they run their read-only queries, skip every command that would modify the host, and return `changed: true` when a change would be made. Most modules predict the result from the current state. These cases **assume a change** because the outcome cannot be known without acting:
+
+- `bash.reboot` always reports `changed: true`.
+- `bash.get_url` reports `changed: true` when `dest` is missing, `force: true` is set or the existing file does not match `checksum`; it does not contact the server, so a download that would have produced identical content is still reported as a change.
+- `bash.dnf` / `bash.yum` report `changed: true` for `.rpm` file or URL specs, and for `@group` with `state: latest`. On legacy `yum`, `autoremove` is never predicted.
+- `bash.apt` with only `update_cache` reports `changed: true` (as the brother does); `bash.systemd` reports `daemon_reload`, `restarted` and `reloaded` as changed, as the brother does (also outside check mode).
+- `bash.deb822_repository` still downloads a URL `signed_by` key in check mode to compare it.
 
 ## Module Output
 
-All modules return standard Ansible-compatible JSON on stdout:
+All 24 modules print one JSON object on stdout and exit non-zero when `failed` is true. The common shape:
 
 ```json
 {
@@ -175,16 +176,13 @@ All modules return standard Ansible-compatible JSON on stdout:
   "failed": false,
   "msg": "Operation completed successfully",
   "rc": 0,
-  "results": [],
-  "invocation": {
-    "module_args": { }
-  }
+  "invocation": { "module_args": { } }
 }
 ```
 
-## Documentation
+`changed`, `failed`, `msg` and `invocation.module_args` are present in all 24 modules. `rc` is present in all except `bash.get_url`, `bash.hostname`, `bash.known_hosts`, `bash.lineinfile`, `bash.sysctl` and `bash.yum_repository`. Most modules add keys such as `results`, `stdout`/`stderr` or module-specific values; they are listed in each module doc under "Return values". Modules that handle secrets mask them in the output (`password` / `activationkey` in `bash.subscription_manager`, passwords in `bash.debconf` and `bash.yum_repository`, credentials in a `bash.get_url` URL, an inline `signed_by` key in `bash.deb822_repository`); see the module docs.
 
-Each module's full parameter reference, state mapping, idempotency strategy, and sudoers examples are in its own `.md` file:
+## Documentation
 
 | Module | Doc | Module | Doc |
 |--------|-----|--------|-----|
@@ -202,18 +200,35 @@ Each module's full parameter reference, state mapping, idempotency strategy, and
 | `bash.known_hosts` | [`docs/bash.known_hosts.md`](docs/bash.known_hosts.md) | `bash.get_url` | [`docs/bash.get_url.md`](docs/bash.get_url.md) |
 | `bash.lineinfile` | [`docs/bash.lineinfile.md`](docs/bash.lineinfile.md) | | |
 
+Also: [`docs/COVERAGE.md`](docs/COVERAGE.md) (option coverage), [`CHANGELOG.md`](CHANGELOG.md) (breaking changes), [`library/README.md`](library/README.md) (conventions for writing a module), [`playbooks/README.md`](playbooks/README.md) (test suite).
+
 ## Verification
 
-All 24 modules have been verified on live systems (regression pass — see commit history):
+The modules and their test playbooks (24; `test_reboot.yml` is gated) were run on:
 
-| Host | OS | Result |
+| Host | OS | Run as |
 |------|----|--------|
-| Red Hat family (EL9/EL10) | AlmaLinux / Rocky / RHEL | all `bash.*` modules + 23 self-reverting playbooks `failed=0` |
-| Debian family (Debian 12+ / Ubuntu 22.04+) | Ubuntu / Debian | all `bash.*` modules + 23 self-reverting playbooks `failed=0` |
-| RHEL / CentOS 7 (legacy `yum`) | yum-based hosts | `bash.yum` exercises the identical playbook path; dnf-only flags are skipped so the generated yum command is always valid |
-| Non-root (with passwordless sudo) | Both | All modules self-escalate via internal sudo. `failed=0` |
+| AlmaLinux 9.9 | EL9 | root, and a non-root user with passwordless sudo |
+| AlmaLinux 10.3 | EL10 | root, and a non-root user with passwordless sudo |
+| Debian 12 | Debian | root, and a non-root user with passwordless sudo |
+| Ubuntu 22.04 and 24.04 | Ubuntu | root, and a non-root user with passwordless sudo |
 
-Test playbooks skip gracefully on hosts missing the relevant tooling (e.g. `systemctl`, `iptables`, `firewall-cmd`, `tuned-adm`) and leave no artifacts (verified: no stray test user/group/unit/rule/binary).
+**Not tested:** RHEL, Rocky and CentOS 7 (legacy `yum`, bash 4.2) — the `bash.yum` paths for old yum are only exercised with stubbed commands; Fedora / dnf5 (only stubbed `dnf5`); non-systemd hosts; `bash.subscription_manager` registration (needs RHSM credentials; the playbook only covers the no-op paths); the real reboot in `test_reboot.yml` is opt-in.
+
+Test playbooks skip gracefully on hosts that lack the relevant tooling (for example `systemctl`, `iptables`, `firewall-cmd`, `tuned-adm`) and leave no artifacts, except the harmless iptables residue noted in [`playbooks/README.md`](playbooks/README.md).
+
+### Tested on
+
+All 24 test playbooks (`playbooks/test_*.yml`) were run end-to-end against real VMs: AlmaLinux 9, AlmaLinux 10, Debian 12, Ubuntu 22.04 and Ubuntu 24.04. Each distro had two passes: as root, and as a non-root user with passwordless sudo (modules escalate via `sudo -n`).
+
+| Item | Result |
+|------|--------|
+| Playbook-host runs | 176, 0 failures (all applicable distros, both passes) |
+| Controller | ansible-core 2.22 |
+| Leftovers | none; hosts were compared before and after. The only residue is an empty iptables `filter` table, which `iptables-save` shows once the table is loaded |
+| `test_reboot.yml` | default non-rebooting mode only |
+
+The module logic also has local fake-binary harnesses for the stubbed-command paths.
 
 ## License
 
@@ -221,9 +236,4 @@ This project is licensed under the **GNU General Public License v3.0 (GPLv3)** �
 
 Copyright (C) 2026 — ansible-bash-modules contributors.
 
-This program is free software: you can redistribute it and/or modify it under
-the terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version. This program is distributed WITHOUT ANY WARRANTY; without even the
-implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
-the LICENSE file for details.
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. This program is distributed WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the LICENSE file for details.

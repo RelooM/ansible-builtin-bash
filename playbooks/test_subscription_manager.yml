@@ -1,6 +1,6 @@
 ---
 # Test playbook for bash.subscription_manager — exercises the SAFE, no-op
-# paths only (state=absent / unregister when already unregistered). Real
+# paths only (state=absent / unregister when already unregistered; the registered check uses `subscription-manager identity`). Real
 # registration (state=present) requires RHSM credentials and is intentionally
 # NOT covered here to avoid mutating subscription state on the host.
 #
@@ -119,20 +119,53 @@
         fail_msg: "expected validation failure, got: {{ neg_host }}"
         quiet: true
 
-    - name: NEG bash.subscription_manager — rejects repos item with whitespace
+    - name: NEG bash.subscription_manager — rejects pool_ids item with whitespace
       bash.subscription_manager:
         state: "present"
         username: "neg"
         password: "neg"
-        repos: "a b"
+        pool_ids: "a b"
+      register: neg_pools
+      ignore_errors: true
+    - name: NEG ASSERT — pool_ids item with whitespace rejected
+      ansible.builtin.assert:
+        that:
+          - neg_pools is failed
+          - neg_pools is not changed
+          - "'pool_ids must be pool ids' in neg_pools.msg"
+        fail_msg: "expected validation failure, got: {{ neg_pools }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — server_insecure is not supported yet
+      bash.subscription_manager:
+        state: "present"
+        activationkey: "neg"
+        org_id: "neg"
+        server_insecure: true
+      register: neg_insecure
+      ignore_errors: true
+    - name: NEG ASSERT — server_insecure rejected with the not-supported message
+      ansible.builtin.assert:
+        that:
+          - neg_insecure is failed
+          - neg_insecure is not changed
+          - neg_insecure.msg == 'server_insecure is not supported yet (see docs/COVERAGE.md)'
+        fail_msg: "expected 'not supported yet' failure, got: {{ neg_insecure }}"
+        quiet: true
+
+    - name: NEG bash.subscription_manager — the invented repos option was removed
+      bash.subscription_manager:
+        state: "present"
+        activationkey: "neg"
+        org_id: "neg"
+        repos: "rhel-9-for-x86_64-baseos-rpms"
       register: neg_repos
       ignore_errors: true
-    - name: NEG ASSERT — repos item with whitespace rejected
+    - name: NEG ASSERT — repos is an unsupported parameter
       ansible.builtin.assert:
         that:
           - neg_repos is failed
-          - neg_repos is not changed
-          - "'repos must be a comma-separated list' in neg_repos.msg"
+          - "'Unsupported parameter(s): repos' in neg_repos.msg"
         fail_msg: "expected validation failure, got: {{ neg_repos }}"
         quiet: true
 

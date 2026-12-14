@@ -124,6 +124,20 @@
         fail_msg: "expected validation failure, got: {{ neg_6 }}"
         quiet: true
 
+    - name: NEG bash.group — brother option not supported yet
+      bash.group:
+        name: nonexistent-neg-test
+        local: true
+      register: neg_local
+      ignore_errors: true
+    - name: NEG ASSERT — local rejected as not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_local is failed
+          - neg_local is not changed
+          - "neg_local.msg == 'local is not supported yet (see docs/COVERAGE.md)'"
+        quiet: true
+
     - name: NEG bash.group — rejects bad use_sudo
       bash.group:
         name: nonexistent-neg-test
@@ -166,11 +180,18 @@
         state: present
       register: grp_r2
 
+    - name: bash.group — system=true on an existing non-system group is a no-op
+      bash.group:
+        name: "{{ test_group }}"
+        system: true
+      register: grp_r3
+
     - name: ASSERT — created (changed) then idempotent
       ansible.builtin.assert:
         that:
           - grp_r1 is changed and grp_r1 is success
           - grp_r2 is not changed and grp_r2 is success
+          - grp_r3 is not changed and grp_r3 is success
         fail_msg: "bash.group test failed"
 
     - name: CLEANUP — remove group (always)

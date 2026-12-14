@@ -1,110 +1,52 @@
-# bash.tuned.sh — Bash Tuned Module (callable as `bash.tuned:`)
+# bash.tuned
 
-## Overview
+Manages [tuned](https://tuned-project.org/) profiles through `tuned-adm`, callable as **`bash.tuned:`**.
 
-A pure Bash replacement for `community.general.tuned` — callable as **`bash.tuned:`** in Ansible playbooks. Manages [tuned](https://tuned-project.org/) performance profiles on RHEL-family hosts via `tuned-adm`. Designed for environments with fine-grained sudo policies — the module handles privilege escalation internally, so no Ansible `become` is required.
+**There is no Ansible equivalent module** (no builtin, `community.general` or `ansible.posix` module; tuned is only managed by the `fedora.linux_system_roles.tuned` role). `bash.tuned` therefore follows **its own spec**; no brother parity table applies.
 
-## Usage
-
-```yaml
-- hosts: all
-  tasks:
-    - name: Set throughput-performance profile
-      bash.tuned:
-        name: throughput-performance
-        state: present
-
-    - name: Set recommended profile
-      bash.tuned:
-        state: recommended
-
-    - name: Disable tuned
-      bash.tuned:
-        state: absent
-```
-
-### Parameters
+## Parameters
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `name` / `profile` | str | — | Tuned profile name (e.g. `virtual-guest`, `throughput-performance`, `latency-performance`). Alias `profile` accepted. Required when `state=present`. |
-| `state` | str | `present` | `present` (enable profile), `absent` (disable tuned), `recommended` (auto-detect and enable best profile). |
-| `use_sudo` | str/bool | `auto` | `auto` (sudo -n when non-root, bare commands when root), `true` (always use sudo), `false` (never use sudo). |
+| `name` (alias `profile`) | str | — | Profile name (letters, digits, `_ . -`). Required when `state=present` |
+| `state` | str | `present` | `present` activates `name`; `absent` runs `tuned-adm off` (only when a profile is active); `recommended` activates the output of `tuned-adm recommend` |
+| `use_sudo` | str | `auto` | `auto` (sudo only when not root), `true`, `false` |
+
+## Behaviour
+
+- Active profile: `tuned-adm active` (no sudo). Only the line `Current active profile: <name>` counts; `No current active profile.` (tuned off) means "none", so `state: absent` is idempotent (earlier versions ran `tuned-adm off` every time).
+- Changes: `sudo -n tuned-adm profile <name>` / `sudo -n tuned-adm off`.
+- Check mode reports the change without applying it.
+
+## Examples
+
+```yaml
+- bash.tuned: { name: throughput-performance }
+- bash.tuned: { state: recommended }
+- bash.tuned: { state: absent }
+```
 
 ## Return values
 
+Real output (tuned-adm stubbed, tuned off):
+
 ```json
-{
-  "changed": true,
-  "failed": false,
-  "msg": "Set active profile to 'throughput-performance'",
-  "rc": 0,
-  "invocation": {
-    "args": {
-      "name": "throughput-performance",
-      "state": "present",
-      "use_sudo": "auto"
-    }
-  }
-}
+{"changed": true,"failed": false,"msg": "Set active profile to 'balanced'","rc": 0,"invocation": {"module_args": {"name": "balanced","state": "present","use_sudo": "auto"}}}
 ```
 
-| Field | Type | Description |
-|---|---|---|
-| `changed` | bool | Whether any change occurred |
-| `failed` | bool | Whether the operation failed |
-| `msg` | str | Human-readable summary |
-| `rc` | int | Exit code of the last `tuned-adm` command (0 on success) |
-| `invocation.args` | dict | Original module arguments echoed back for callback plugins |
+```json
+{"changed": false,"failed": false,"msg": "tuned already off (no active profile)","rc": 0,"invocation": {"module_args": {"name": "","state": "absent","use_sudo": "auto"}}}
+```
 
-### State mapping
-
-| Playbook state | tuned-adm command | Behavior |
-|---|---|---|
-| `present` | `tuned-adm profile <name>` | Enable profile if not already active; no-op if already set |
-| `absent` | `tuned-adm off` | Disable tuned; no-op if already off |
-| `recommended` | `tuned-adm recommend` → `tuned-adm profile <name>` | Resolve best profile for hardware, then enable if not active |
-
-## Sudo / Privilege Escalation
-
-This module handles privilege escalation **internally** — it calls `sudo -n` before every `tuned-adm` command when running as a non-root user. This is the key design difference vs. Ansible's built-in `community.general.tuned` module:
-
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific `tuned-adm` commands via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /usr/bin/tuned-adm *`
-- ✅ **Non-root users** can manage tuned profiles with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
-
-### `use_sudo` parameter
-
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, bare commands if running as root |
-| `true` | Always use `sudo -n`, even if already root |
-| `false` | Never use sudo — run tuned-adm directly |
-
-### Example sudoers configuration
+## Sudo
 
 ```sudo
-# Allow deploy user to manage tuned profiles without full root access
-deploy ALL=(root) NOPASSWD: /usr/bin/tuned-adm *
+deploy ALL=(root) NOPASSWD: /usr/sbin/tuned-adm profile *, /usr/sbin/tuned-adm off
 ```
 
-### Playbook usage (no become)
+`tuned-adm profile *` can load any profile, including user-supplied ones in `/etc/tuned`, whose scripts run as root. That is only a risk if the same user can write there; otherwise it cannot escalate privileges.
 
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Enable virtual-guest profile
-      bash.tuned:
-        name: virtual-guest
-        state: present
-```
+## Limitations
 
-## Input validation
-
-Input is validated before any host access (no sudo, no filesystem checks). A bad value fails fast with `failed: true`, exit code 1 and a clear `msg`. Unknown parameters are rejected (`Unsupported parameter(s): ...`). Boolean parameters accept `true/false/yes/no` (also `on/off/1/0`).
-
-- `state` must be `present`, `absent` or `recommended`.
-- `name` (alias `profile`) is required when `state=present` and must match `^[A-Za-z0-9_.-]+$`.
-- `use_sudo` must be one of `auto`, `true`, `false`, `yes`, `no`.
+- Needs `tuned-adm` (the module fails with a message when missing).
+- Profile existence is not checked up front; `tuned-adm` reports unknown profiles as a failure.

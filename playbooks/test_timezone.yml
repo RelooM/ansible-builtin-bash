@@ -62,6 +62,31 @@
         fail_msg: "expected validation failure, got: {{ neg_dots }}"
         quiet: true
 
+    - name: NEG bash.timezone — brother option not supported yet
+      bash.timezone:
+        name: UTC
+        hwclock: UTC
+      register: neg_hw
+      ignore_errors: true
+    - name: NEG ASSERT — hwclock rejected as not supported yet
+      ansible.builtin.assert:
+        that:
+          - neg_hw is failed
+          - neg_hw is not changed
+          - "neg_hw.msg == 'hwclock is not supported yet (see docs/COVERAGE.md)'"
+        quiet: true
+    - name: NEG bash.timezone — removed alias timezone is rejected
+      bash.timezone:
+        timezone: UTC
+      register: neg_alias
+      ignore_errors: true
+    - name: NEG ASSERT — timezone= rejected
+      ansible.builtin.assert:
+        that:
+          - neg_alias is failed
+          - "'Unsupported parameter(s): timezone' in neg_alias.msg"
+        quiet: true
+
     - name: NEG bash.timezone — rejects bad use_sudo
       bash.timezone:
         name: UTC

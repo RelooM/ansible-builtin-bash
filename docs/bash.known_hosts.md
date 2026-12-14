@@ -1,104 +1,125 @@
-# bash.known_hosts.sh — Bash known_hosts Module (callable as `bash.known_hosts:`)
+# bash.known_hosts — pure-Bash `ansible.builtin.known_hosts` (callable as `bash.known_hosts:`)
 
-## Overview
+Adds, replaces or removes host keys in an SSH `known_hosts` file. Host lookup uses `ssh-keygen -F`, like the brother module. It therefore matches the exact host, including comma-separated host lists, `[host]:port` entries and hashed entries. Needs `bash`, `awk`, `ssh-keygen` (openssh-client) and coreutils.
 
-A pure Bash replacement for `ansible.builtin.known_hosts` — callable as **`bash.known_hosts:`** in Ansible playbooks. Manages entries in SSH `known_hosts` files without requiring `ssh-keyscan` or SSH client tools. Designed for environments with fine-grained sudo policies or minimal SSH tooling.
+## Examples
 
-## Usage
+Exercised by `playbooks/test_known_hosts.yml` or the harness.
 
 ```yaml
-- hosts: all
-  tasks:
-    - name: Add host key
-      bash.known_hosts:
-        name: example.com
-        key: "ssh-rsa AAAAB3NzaC1yc2EAAA... user@host"
-        state: present
+- name: Add (or replace a changed) host key
+  bash.known_hosts:
+    name: example.bashmods.test
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGNOREME000000000000000000000000000000 bashmods-test"
+    path: /tmp/bashmods_known_hosts_test
+
+- name: Brother key format (host field first) also works
+  bash.known_hosts:
+    host: h.example                      # alias of name
+    key: "h.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGNOREME000000000000000000000000000000"
+
+- name: Store the host name hashed (ssh-keygen -H format)
+  bash.known_hosts:
+    name: hashed.bashmods.test
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGNOREME000000000000000000000000000000"
+    hash_host: true
+
+- name: Remove all entries for exactly this host (web10.… and comments stay)
+  bash.known_hosts:
+    name: web1.bashmods.test
+    state: absent
 ```
 
 ## Parameters
 
-| Parameter | Type | Default | Description |
+Every option of `ansible.builtin.known_hosts` is implemented.
+
+| Name | Type | Default | Status |
 |---|---|---|---|
-| `name` | str | — | **Required.** Hostname or `[host]:port` to manage in the known_hosts file. |
-| `key` | str | — | SSH public key line to add (e.g. `ssh-rsa AAAA...`). Required when `state=present`. Ignored when `state=absent`. |
-| `state` | str | `present` | `present` — ensure the key entry exists; `absent` — remove any entry for this host. |
-| `path` | str | `~/.ssh/known_hosts` | Path to the known_hosts file to manage. Parent directories are created automatically. |
-| `hash_host` | bool | `false` | When `true`, hashes the hostname (using SHA-1 + base64) before writing, matching the format of `ssh-keygen -H`. Protects hostnames from casual inspection. |
-| `use_sudo` | str/bool | `auto` | Privilege escalation: `auto` (use sudo if non-root), `true` (always sudo), `false` (never sudo). |
+| `name` (alias `host`) | str | — (required) | ✅ supported (lower-cased like the brother; use `[host]:port` for non-22 ports; no comma lists) |
+| `key` | str | — | ⚠ partial: `<host> <type> <base64> [comment]` as in the brother; a bare `<type> <base64> [comment]` gets `name` prepended. `@cert-authority`/`@revoked` markers are not accepted |
+| `path` | path | `~/.ssh/known_hosts` | ✅ supported (`~/` expanded; the directory must exist, as with the brother) |
+| `hash_host` | bool | `false` | ✅ supported (`ssh-keygen -H`; an existing hashed entry with the same key is kept) |
+| `state` | str | `present` | ✅ supported (`present`, `absent`) |
+| `use_sudo` (repo extension) | str | `auto` | `auto` = `sudo -n` only when not root and the file's directory is not writable; `true` = always; `false` = never |
+
+Behaviour (as in the brother):
+
+- `present`: an identical entry means no change. An entry for the same host with the same key type but a different key is **replaced** at its line. Otherwise the entry is appended.
+- `absent` without `key`: every line that `ssh-keygen -F <name>` finds is removed (the whole line, also for `a,name,b` lists).
+- `absent` with `key`: only the entry of that key type is removed.
+- The host field of `key` must match `name` (`Host parameter does not match hashed host field in supplied key`).
 
 ## Return values
+
+Real output of an add:
 
 ```json
 {
   "changed": true,
+  "failed": false,
+  "msg": "",
   "name": "example.com",
+  "path": "/tmp/demo/kh",
   "state": "present",
-  "path": "/root/.ssh/known_hosts",
   "invocation": {
     "module_args": {
       "name": "example.com",
-      "state": "present"
+      "key": "example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGNOREME000000000000000000000000000000",
+      "path": "/tmp/demo/kh",
+      "hash_host": false,
+      "state": "present",
+      "use_sudo": "false"
     }
   }
 }
 ```
 
-Return values:
-- `changed` (bool) — whether any change occurred
-- `name` (str) — the hostname that was managed
-- `state` (str) — the requested state (`present` / `absent`)
-- `path` (str) — path to the known_hosts file that was modified
-- `invocation` (dict) — original module arguments for callback plugins
+A failed write (read-only directory, missing directory, …) returns `failed: true`, `changed: false` and `msg: Failed to write to file <path>: …`; exit code 1.
 
-On error, the following additional fields are returned:
-- `failed` (bool) — always `true` on error
-- `msg` (str) — error description (e.g. "name is required", "key is required when state=present")
-- `rc` (int) — always `0`
+## How the file is written
 
-## Sudo / Privilege Escalation
+The file is read as the user (or `sudo -n cat`) and looked up with `ssh-keygen -F` on that private copy. The new content is built with `awk`. A temp file is created next to the target, its mode/owner copied with `cp -p` (umask default for a new file), filled with `tee` and renamed over the target with `mv -f`.
 
-This module handles privilege escalation **internally** — it calls `sudo -n` before file operations when running as a non-root user. This is the key design difference vs. Ansible's built-in `known_hosts` module:
+## Sudo
 
-- ✅ **No `become` required** — the playbook runs as the regular user, and the module escalates only the specific file-write commands via sudo
-- ✅ **Fine-grained sudoers policies work** — e.g. `deploy ALL=(root) NOPASSWD: /bin/mv /root/.ssh/*, /bin/cp /root/.ssh/*`
-- ✅ **Non-root users** can manage known_hosts with limited, auditable permissions
-- ✅ **No password prompts** — uses `sudo -n` (non-interactive), so the user must have NOPASSWD in sudoers
+Only used when needed (see `use_sudo`). Commands run as root (`<f>` = `path`, `<d>` = its directory):
 
-### `use_sudo` parameter
+```
+sudo -n test -e <f>                      # existence check when the user cannot see <f>
+sudo -n cat -- <f>                       # only if <f> is not readable
+sudo -n mktemp <d>/.<file>.XXXXXX
+sudo -n cp -p -- <f> <d>/.<file>.XXXXXX  # existing file
+sudo -n chmod <mode> -- <d>/.<file>.XXXXXX   # new file
+sudo -n tee -- <d>/.<file>.XXXXXX
+sudo -n mv -f -- <d>/.<file>.XXXXXX <f>
+sudo -n rm -f -- <d>/.<file>.XXXXXX      # cleanup after a failed write
+```
 
-| Value | Behavior |
-|---|---|
-| `auto` (default) | Automatically detects: uses `sudo -n` if running as non-root, runs directly if running as root |
-| `true` | Always use `sudo -n`, even if already root |
-| `false` | Never use sudo — run directly |
-
-### Example sudoers configuration
+Example for the system-wide file:
 
 ```sudo
-# Allow deploy user to manage SSH known_hosts without full root access
-deploy ALL=(root) NOPASSWD: /usr/bin/install -m 0644 /tmp/* /home/deploy/.ssh/known_hosts
-deploy ALL=(root) NOPASSWD: /bin/mv /home/deploy/.ssh/known_hosts*
+deploy ALL=(root) NOPASSWD: /usr/bin/mktemp /etc/ssh/.ssh_known_hosts.XXXXXX, \
+  /usr/bin/cp -p -- /etc/ssh/ssh_known_hosts /etc/ssh/.ssh_known_hosts.*, \
+  /usr/bin/tee -- /etc/ssh/.ssh_known_hosts.*, \
+  /usr/bin/mv -f -- /etc/ssh/.ssh_known_hosts.* /etc/ssh/ssh_known_hosts, \
+  /usr/bin/rm -f -- /etc/ssh/.ssh_known_hosts.*
 ```
 
-### Playbook usage (no become)
+> ⚠ **Effectively root-equivalent.** In sudoers `*` also matches spaces and extra arguments, so the `tee`, `cp`, `mv` and `rm` lines allow writing or deleting arbitrary files. Treat them as full root access. For a user's own `~/.ssh/known_hosts` no sudo is needed (`use_sudo: auto` does not escalate when the directory is writable).
 
-```yaml
-- hosts: all
-  # No become: yes  ← not needed!
-  tasks:
-    - name: Add build server to known_hosts
-      bash.known_hosts:
-        name: build.internal.example.com
-        key: "{{ lookup('pipe', 'ssh-keyscan -t ed25519 build.internal.example.com 2>/dev/null') }}"
-        state: present
-```
+## Limitations
+
+- `ssh-keygen` is required (the brother requires it too).
+- `@cert-authority` / `@revoked` lines cannot be managed.
+- No "not supported yet" options: every brother option is implemented.
 
 ## Input validation
 
-Arguments are validated before any host access. A bad value fails fast with `{"failed": true, "msg": ...}` and exit code 1:
+Checked before any host access; failures return `failed: true` and exit 1.
 
-- `name` is required and may not contain whitespace; `key` is required when `state=present` and must be a single-line `<type> <base64> [comment]` OpenSSH public key (`<type>` starting with `ssh-`, `ecdsa-sha2-` or `sk-`; base64 of at least 16 characters). A leading `<name> ` token (as printed by `ssh-keyscan`) is stripped. Use `-t <type>` with `ssh-keyscan` so only one line is returned.
-- `state` must be `present` or `absent`; `hash_host` a boolean; `use_sudo` one of `auto`, `true`, `false`, `yes`, `no`.
-- `path` must be absolute or start with `~/` (expanded to `$HOME`).
-- Unknown parameters (key=value args or `ARGS_JSON` keys) are rejected: `Unsupported parameter(s): <k1>, <k2>`.
+- `name` is required, without whitespace or commas (when `key` is given).
+- `key` is required for `state=present` and must be one line matching `[<host>] <type> <base64> [comment]`, where `<type>` starts with `ssh-`, `ecdsa-sha2-` or `sk-`.
+- `state` must be `present`/`absent`, `hash_host` a boolean, and `use_sudo` one of `auto`/`true`/`false`/`yes`/`no`.
+- `path` must be absolute or start with `~/`.
+- Unknown parameters fail with `Unsupported parameter(s): …`.

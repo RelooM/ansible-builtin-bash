@@ -115,7 +115,7 @@ ANSIBLE_ARGS=("$@")
 #   fine-grained sudoers policies. No reliance on Ansible's become.
 # options:
 #   name:
-#     description: Timezone (e.g. America/New_York, UTC). Alias 'timezone'.
+#     description: Timezone (e.g. America/New_York, UTC).
 #     required: true
 #     type: str
 #   use_sudo:
@@ -123,8 +123,9 @@ ANSIBLE_ARGS=("$@")
 #     required: false
 #     type: str
 #     default: "auto"
+# Not supported yet (fail with a message): hwclock (alias rtc).
 #
-# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.args.
+# Output (stdout): single JSON object with changed/failed/msg/rc/invocation.module_args.
 set -uo pipefail
 
 MODULE_NAME="bash.timezone"
@@ -132,7 +133,7 @@ CHANGED=false
 FAILED=false
 MSG=""
 RC=0
-TZ=""
+TZNAME=""
 USE_SUDO="auto"
 SUDO_PREFIX=""
 
@@ -141,27 +142,18 @@ jq_safe() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"; [[ "$s" == *[[:cntrl:]]* ]] && { local _i _x _c; for _i in {1..8} 11 12 {14..31} 127; do printf -v _x %02x "$_i"; printf -v _c "\\x$_x"; s="${s//$_c/\\u00$_x}"; done; }
   printf '"%s"' "$s"
 }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
-# Detect sudo prefix from use_sudo + EUID. Uses passwordless sudo (-n) to avoid
-# blocking on a password prompt; falls back to plain sudo only when forced.
+# Detect sudo prefix from use_sudo + EUID. Always passwordless sudo (-n).
 detect_sudo() {
   SUDO_PREFIX=""
-  case "$USE_SUDO" in
-    false) SUDO_PREFIX="" ;;
-    true)  SUDO_PREFIX="sudo" ;;
-    auto|*)
-      if [ "$(id -u)" -ne 0 ]; then
-        if command_exists sudo; then
-          if sudo -n true >/dev/null 2>&1; then SUDO_PREFIX="sudo -n"; else SUDO_PREFIX="sudo"; fi
-        else
-          FAILED=true; MSG="Running as non-root but sudo is unavailable. Install sudo or set use_sudo=false."; emit_result
-        fi
-      fi ;;
-  esac
+  if [ "$USE_SUDO" = true ] || { [ "$USE_SUDO" = auto ] && [ "$(id -u)" -ne 0 ]; }; then
+    if command_exists sudo; then SUDO_PREFIX="sudo -n"
+    else FAILED=true; MSG="sudo is required (use_sudo=$USE_SUDO) but not found. Install sudo or set use_sudo=false."; emit_result; fi
+  fi
 }
 
 # Run a command, capturing stdout/stderr and exit code into globals.
@@ -183,8 +175,8 @@ emit_result() {
   out+="\"failed\": $FAILED,"
   out+="\"msg\": $(jq_safe "$MSG")"
   out+=",\"rc\": $RC"
-  out+=",\"invocation\": {\"args\": {"
-  out+="\"name\": $(jq_safe "$TZ")"
+  out+=",\"invocation\": {\"module_args\": {"
+  out+="\"name\": $(jq_safe "$TZNAME")"
   out+=",\"use_sudo\": $(jq_safe "$USE_SUDO")"
   out+="}}"
   out+="}"
@@ -200,8 +192,9 @@ for arg in "$@"; do
     *) continue ;;
   esac
   case "$key" in
-    name|timezone) TZ="$val" ;;
+    name)          TZNAME="$val" ;;
     use_sudo)      USE_SUDO="$val" ;;
+    hwclock|rtc)   FAILED=true; MSG="$key is not supported yet (see docs/COVERAGE.md)"; emit_result ;;
   esac
 done
 
@@ -215,15 +208,15 @@ for _a in "$@"; do
     *) _unknown+="${_unknown:+, }$_a"; continue ;;
   esac
   case "${_a%%=*}" in
-    name|timezone|use_sudo|_ansible_*) ;;
+    name|use_sudo|hwclock|rtc|_ansible_*) ;;
     *) _unknown+="${_unknown:+, }${_a%%=*}" ;;
   esac
 done
 [ -n "$_unknown" ] && _bad "Unsupported parameter(s): $_unknown"
 
-[[ -z "$TZ" ]] && _bad "name is required"
-if ! [[ "$TZ" =~ ^[A-Za-z0-9_+./-]+$ ]] || [[ "/$TZ/" == *"/../"* ]]; then
-  _bad "name must be a timezone name such as UTC or Europe/Berlin (letters, digits, _ + . / -; no '..'); got '$TZ'"
+[[ -z "$TZNAME" ]] && _bad "name is required"
+if ! [[ "$TZNAME" =~ ^[A-Za-z0-9_+./-]+$ ]] || [[ "/$TZNAME/" == *"/../"* ]]; then
+  _bad "name must be a timezone name such as UTC or Europe/Berlin (letters, digits, _ + . / -; no '..'); got '$TZNAME'"
 fi
 case "${USE_SUDO,,}" in
   auto|true|false) USE_SUDO="${USE_SUDO,,}" ;;
@@ -239,20 +232,20 @@ fi
 detect_sudo
 
 # ---- Read current timezone: "Time zone: America/New_York (...)" ----
-run_cmd timedatectl show --property=Timezone --value
-CURRENT="$(printf '%s' "$RUN_STDOUT" | tr -d '[:space:]')"
+# Read-only: no sudo.
+CURRENT="$(timedatectl show --property=Timezone --value 2>/dev/null | tr -d '[:space:]')"
 
 # ---- Apply ----
-if [[ "$CURRENT" == "$TZ" ]]; then
+if [[ "$CURRENT" == "$TZNAME" ]]; then
   CHANGED=false
-  MSG="Timezone already set to '$TZ'"
+  MSG="Timezone already set to '$TZNAME'"
 else
-  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then RUN_RC=0; RUN_STDOUT=""; else run_cmd timedatectl set-timezone "$TZ"; fi
+  if [ "${ANSIBLE_CHECK_MODE:-false}" = true ]; then RUN_RC=0; RUN_STDOUT=""; else run_cmd timedatectl set-timezone "$TZNAME"; fi
   if [[ $RUN_RC -ne 0 ]]; then
     FAILED=true; RC=$RUN_RC; MSG="timedatectl set-timezone failed: $RUN_STDOUT"; emit_result
   fi
   CHANGED=true
-  MSG="Set timezone to '$TZ'"
+  MSG="Set timezone to '$TZNAME'"
 fi
 
 emit_result
