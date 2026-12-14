@@ -128,7 +128,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 |---|---|---|
 | `allow_downgrade` | ⚠ partial | dnf5 only (`--allow-downgrade`); with dnf4/yum: ⏳ not supported yet |
 | `allowerasing` | ✅ supported | `--allowerasing` |
-| `autoremove` | ✅ supported | may be used alone; `changed` only if the installed set changed |
+| `autoremove` | ✅ supported | may be used alone; `changed` only if the installed set changed; removals pass `--setopt=clean_requirements_on_remove=<autoremove>` like the brother, so unneeded dependencies stay unless `autoremove: true` |
 | `best` | ✅ supported | `true` -> `--best`, `false` -> `--nobest` |
 | `bugfix` | ✅ supported | on install/upgrade; rejected for `state: absent` |
 | `cacheonly` | ✅ supported | `-C` |
@@ -152,7 +152,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `security` | ✅ supported | on install/upgrade; rejected for `state: absent` |
 | `skip_broken` | ✅ supported | `--skip-broken` |
 | `sslverify` | ✅ supported | `false` -> `--setopt=sslverify=0` |
-| `state` | ✅ supported | `present`/`installed`, `absent`/`removed`, `latest` |
+| `state` | ✅ supported | `present`/`installed`, `absent`/`removed`, `latest`; `absent` of a name that is only a provide removes the providing packages (`rpm -q --whatprovides`), like the brother |
 | `update_cache` | ✅ supported | `makecache`; a failure now fails the task; never `changed` |
 | `update_only` | ✅ supported | with `state: latest`, skip packages/groups that are not installed |
 | `use_backend` | ⚠ partial | `auto` picks dnf5, then dnf; `dnf`/`dnf4`/`yum4` -> `dnf`; `dnf5` -> `dnf5`; `yum` = `auto` |
@@ -170,7 +170,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `name` | ✅ supported | names, `name-version`, `"pkg >= 1.0"`, globs, `@group`; `.rpm` paths/URLs are always passed to the package manager |
 | `exclude` | ✅ supported | `--exclude=` |
 | `list` | ⚠ partial | returns the output lines of `list <arg>` as strings in `results` (brother returns dicts) |
-| `state` | ✅ supported | `present`/`installed`, `absent`/`removed`, `latest` |
+| `state` | ✅ supported | `present`/`installed`, `absent`/`removed`, `latest`; `absent` of a name that is only a provide removes the providing packages (`rpm -q --whatprovides`), like the brother |
 | `enablerepo` | ✅ supported |  |
 | `disablerepo` | ✅ supported |  |
 | `conf_file` | ✅ supported | `-c` (absolute path) |
@@ -187,7 +187,7 @@ Options that fail with "not supported yet", most useful first (judged by how oft
 | `enable_plugin` | ✅ supported |  |
 | `disable_plugin` | ✅ supported |  |
 | `releasever` | ✅ supported |  |
-| `autoremove` | ✅ supported | may be used alone; `changed` only if the installed set changed |
+| `autoremove` | ✅ supported | may be used alone; `changed` only if the installed set changed; removals pass `--setopt=clean_requirements_on_remove=<autoremove>` like the brother, so unneeded dependencies stay unless `autoremove: true` |
 | `disable_excludes` | ✅ supported |  |
 | `download_only` | ✅ supported | `--downloadonly`, `--downloaddir=`; `changed` stays false for downloads |
 | `lock_timeout` | ⏳ not supported yet | dnf has no lock-wait option; it waits for the lock by itself |

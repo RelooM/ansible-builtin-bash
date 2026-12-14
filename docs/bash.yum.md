@@ -36,11 +36,11 @@ Unsupported options are rejected with `<option> is not supported yet (see docs/C
 | Option | Type | Default (brother) | Status |
 |---|---|---|---|
 | `name` (alias `pkg`) | list | `[]` | ✅ names, `name-version`, `"pkg >= 1.0"`, globs, `@group`; `.rpm` paths/URLs are always passed to the package manager |
-| `state` | str | present | ✅ `present`/`installed`, `absent`/`removed`, `latest` |
+| `state` | str | present | ✅ `present`/`installed`, `absent`/`removed`, `latest`. `absent` of a name that is only a provide (virtual name or file path, e.g. `wget` -> `wget2-wget` on Fedora 45) removes the providing packages, like the brother |
 | `list` | str | - | ⚠ returns the output lines of `list <arg>` as strings in `results` (brother returns dicts) |
 | `update_cache` (alias `expire-cache`) | bool | `false` | ✅ `makecache`; a failure now fails the task; never `changed` |
 | `update_only` | bool | `false` | ✅ with `state: latest`, skip packages/groups that are not installed |
-| `autoremove` | bool | `false` | ✅ may be used alone; `changed` only if the installed set changed |
+| `autoremove` | bool | `false` | ✅ may be used alone; `changed` only if the installed set changed. Like the brother, it also sets `clean_requirements_on_remove`: removals pass `--setopt=clean_requirements_on_remove=False` (`True` with `autoremove: true`), so by default only the named packages are removed, not their unneeded dependencies |
 | `enablerepo`, `disablerepo` | list | `[]` | ✅ |
 | `exclude` | list | `[]` | ✅ `--exclude=` |
 | `disable_excludes` | str | - | ✅ |
@@ -106,7 +106,7 @@ deploy ALL=(root) NOPASSWD: /usr/bin/dnf -y * install *, /usr/bin/dnf -y * remov
 
 ## Validation
 
-Arguments are validated before any host access; failures are valid JSON with `failed: true` and exit 1: unknown parameters (`Unsupported parameter(s): ...`), bad `state`/`use_backend`/`use_sudo`, non-boolean booleans, relative `conf_file`/`installroot`/`download_dir`, `security`/`bugfix` with `state: absent`, and none of `name`, `list`, `update_cache`, `autoremove` given.
+Arguments are validated before any host access; failures are valid JSON with `failed: true` and exit 1: unknown parameters (`Unsupported parameter(s): ...`), a package spec or `list` starting with `-`, bad `state`/`use_backend`/`use_sudo`, non-boolean booleans, relative `conf_file`/`installroot`/`download_dir`, `security`/`bugfix` with `state: absent`, and none of `name`, `list`, `update_cache`, `autoremove` given.
 
 ## Breaking changes
 

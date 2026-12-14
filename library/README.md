@@ -64,7 +64,7 @@ There is no template to copy: start from a small existing module, **`bash.timezo
 5. **Validation** — before any host access: unknown parameters (`Unsupported parameter(s): ...`), required options, choices, booleans, integers, paths.
 6. **Sudo helper** — `use_sudo` is `auto`/`true`/`false` (`yes`/`no` accepted); the prefix is always `sudo -n`, never plain `sudo`; read-only queries run without it.
 7. **Check-mode gate** — every mutating command is skipped when `[ "${ANSIBLE_CHECK_MODE:-false}" = true ]`, while `changed` is still computed as well as possible.
-8. **JSON output** — one object with `changed`, `failed`, `msg` and `invocation.module_args`, printed by a single `emit_result`; exit 1 when `failed` is true.
+8. **JSON output** — one object with `changed`, `failed`, `msg` and `invocation.module_args`, printed by a single `emit_result`; exit 1 when `failed` is true. The module body runs in a background subshell: after the header the module creates a private result file (`_bm_res="$(mktemp ...)"`), sets traps (EXIT removes the file; HUP/INT/TERM stop the body and exit 129/130/143) and opens `(`. At the end of the file `) >/dev/null &` closes the subshell; the parent waits for it, reads the result file with a builtin, prints it and exits with the body's exit code. `emit_result` appends to `>>"$_bm_res"`. If the file is empty, holds more than one line or is not a `{...}` object, the parent prints a `failed` result ("module produced no result", "multiple results" or "an invalid result") instead and exits non-zero. Only the result reaches the real stdout. Anything else a command prints goes to `/dev/null`, and no child process inherits Ansible's stdout. Stderr (fd 2), and stdin (fd 0) under `ssh -tt`, are still the pty, as before. Never call the emit or fail function (`emit_result`/`_emit`, `fail`/`_fail`) from a subshell, a command substitution or a pipeline: the exit only leaves that inner shell, so the body would carry on and could write a second result (which the parent then rejects).
 
 Add the module's doc `docs/bash.<name>.md` (parameter table with a status column, return values, a "Sudo" section with the exact commands), a test playbook `playbooks/test_<name>.yml`, and a table in `docs/COVERAGE.md`.
 
@@ -86,7 +86,7 @@ In check mode a module must not modify the host. Gate every mutating command on 
 
 ## Output Convention
 
-- **Always** output a single JSON object on stdout.
+- **Always** output a single JSON object on stdout, and nothing else. Every module runs its body with stdout on `/dev/null` and hands the result to the parent shell through a private file (see "JSON output" above); no child process inherits Ansible's stdout. Never call the emit or fail function from a subshell, a command substitution or a pipeline. Reasons: a daemon that a module starts must not inherit Ansible's stdout (a pty or pipe), or it can keep the task open; and on Fedora 45 (systemd 262), `pam_systemd` in sudo's PAM stack prints OSC 3008 terminal sequences to sudo's stdout when that is a tty, and Ansible runs modules on a pty, so a `sudo -n` call with an uncaptured stdout corrupted the JSON.
 - **Always** set `"changed"` and `"failed"` to `true` or `false`, and give a `"msg"`.
 - On failure, exit with 1. On success, exit 0.
 - Include `"invocation": {"module_args": {...}}` with the arguments the module used (secrets masked).

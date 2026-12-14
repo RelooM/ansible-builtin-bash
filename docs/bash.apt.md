@@ -72,14 +72,17 @@ Real output of `name: hello` with `use_sudo: true` (fake apt, harness):
 Everything below is exactly what the module executes through `sudo -n` (flags depend on the options you set; `apt` is replaced by `apt-get` with `force_apt_get`):
 
 ```
-apt -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=60 install <pkgs>
-apt -y <same -o options> remove|purge <pkgs>
-apt -y <same -o options> update
-apt -y <same -o options> upgrade|dist-upgrade [--no-remove]
-apt -y <same -o options> autoremove [--purge]
+DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=60 install <pkgs>
+DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt -y <same -o options> remove|purge <pkgs>
+DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt -y <same -o options> update
+DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt -y <same -o options> upgrade|dist-upgrade [--no-remove]
+DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt -y <same -o options> autoremove [--purge]
 ```
 
+The two variables are given to sudo as `NAME=value` arguments (`sudo -n DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt ...`), because `env_reset` drops them from the caller's environment. They keep apt, debconf and needrestart from opening a dialog (the brother sets the same `APT_ENV_VARS`). The command sudo runs is still `apt`/`apt-get`. A rule that grants `ALL` allows the variables. A rule that names commands must allow them too, with `env_keep` or the `SETENV:` tag, or sudo refuses with "sorry, you are not allowed to set the following environment variables". When running as root without sudo, the module sets the variables itself.
+
 ```sudoers
+Defaults!/usr/bin/apt, /usr/bin/apt-get env_keep += "DEBIAN_FRONTEND DEBIAN_PRIORITY"
 deploy ALL=(root) NOPASSWD: /usr/bin/apt -y -o * install *, /usr/bin/apt -y -o * remove *, /usr/bin/apt -y -o * update
 ```
 
@@ -95,7 +98,7 @@ deploy ALL=(root) NOPASSWD: /usr/bin/apt -y -o * install *, /usr/bin/apt -y -o *
 
 ## Validation
 
-Arguments are validated before any host access; every failure is valid JSON with `failed: true` and exit 1: unknown parameters (`Unsupported parameter(s): ...`), bad `state`/`upgrade`/`use_sudo`, non-boolean booleans, non-integer `cache_valid_time`/`lock_timeout`, relative `deb`, whitespace in package names, and none of `name`, `deb`, `update_cache`, `upgrade`, `autoremove` given.
+Arguments are validated before any host access; every failure is valid JSON with `failed: true` and exit 1: unknown parameters (`Unsupported parameter(s): ...`), a package name starting with `-`, bad `state`/`upgrade`/`use_sudo`, non-boolean booleans, non-integer `cache_valid_time`/`lock_timeout`, relative `deb`, whitespace in package names, and none of `name`, `deb`, `update_cache`, `upgrade`, `autoremove` given.
 
 ## Breaking changes (vs. the previous version of this module)
 

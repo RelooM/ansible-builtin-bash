@@ -7,7 +7,7 @@ A set of Ansible modules written entirely in **Bash** — no Python on the manag
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
 [![Modules](https://img.shields.io/badge/modules-24%20pure%20Bash-1f425f)](library)
 ![EL7](https://img.shields.io/badge/EL7-untested-lightgrey)
-[![Tested on](https://img.shields.io/badge/tested%20on-AlmaLinux%209%2F10%20%C2%B7%20Debian%2012%20%C2%B7%20Ubuntu%2022.04%2F24.04-blue)](#verification)
+[![Tested on](https://img.shields.io/badge/tested%20on-AlmaLinux%209%2F10%20%C2%B7%20Fedora%2045%20%C2%B7%20Debian%2012%20%C2%B7%20Ubuntu%2022.04%2F24.04-blue)](#verification)
 
 ## Features
 
@@ -219,7 +219,7 @@ Test playbooks skip gracefully on hosts that lack the relevant tooling (for exam
 
 ### Tested on
 
-All 24 test playbooks (`playbooks/test_*.yml`) were run end-to-end against real VMs: AlmaLinux 9, AlmaLinux 10, Debian 12, Ubuntu 22.04 and Ubuntu 24.04. Each distro had two passes: as root, and as a non-root user with passwordless sudo (modules escalate via `sudo -n`).
+All 24 test playbooks (`playbooks/test_*.yml`) were run end-to-end against real VMs: AlmaLinux 9, AlmaLinux 10, Debian 12, Ubuntu 22.04 and Ubuntu 24.04, and the 20 RedHat-family playbooks against Fedora 45. Each distro had two passes: as root, and as a non-root user with passwordless sudo (modules escalate via `sudo -n`).
 
 | Item | Result |
 |------|--------|
@@ -227,6 +227,7 @@ All 24 test playbooks (`playbooks/test_*.yml`) were run end-to-end against real 
 | Controller | ansible-core 2.22 |
 | Leftovers | none; hosts were compared before and after. The only residue is an empty iptables `filter` table, which `iptables-save` shows once the table is loaded |
 | `test_reboot.yml` | default non-rebooting mode only |
+| Fedora 45 | the 20 RedHat-family playbooks, both passes: 40 runs, 0 failures (dnf5 5.4.6, rpm 6.1, systemd 262, sudo 1.9.17, SELinux enforcing). The final form of the result channel (subshell + result file) and the `-` spec check were verified on a Fedora 45 VM, as root and as non-root with `become`: 20 applicable playbooks per pass, all `failed=0`, no junk-after-JSON warnings from `bash.*` modules and no leftover temp files |
 
 The module logic also has local fake-binary harnesses for the stubbed-command paths.
 

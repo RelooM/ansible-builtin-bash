@@ -116,6 +116,20 @@ ANSIBLE_ARGS=("$@")
 #   file are kept, and the file is deleted when its last section is removed.
 #   Writes: temp file created via sudo -n in reposdir, renamed over the target.
 # options: see docs/bash.yum_repository.md
+# Result channel: the module body runs in a background subshell whose stdout
+# is /dev/null and appends its JSON result to the private file $_bm_res; this
+# parent waits for it and prints exactly one JSON object. No child process
+# inherits Ansible's stdout, so sudo's pam_systemd OSC 3008 sequences cannot
+# reach the result and a daemon started here cannot hold the task's stdout
+# open. The parent removes the file on exit and stops the body on HUP/INT/TERM.
+_bm_res="$(mktemp "${TMPDIR:-/tmp}/bash-module.XXXXXX" 2>/dev/null)" || {
+  printf '%s\n' '{"changed": false, "failed": true, "msg": "cannot create a temp file for the module result"}'; exit 1; }
+_bm_pid=""
+trap 'rm -f -- "$_bm_res" >/dev/null 2>&1' EXIT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 129' HUP
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 130' INT
+trap '[ -z "$_bm_pid" ] || kill -TERM "$_bm_pid" 2>/dev/null; exit 143' TERM
+(
 set -uo pipefail
 
 # Repo keys written verbatim as "key = value": s=string b=bool l=list (newline
@@ -154,7 +168,7 @@ _emit() {  # _emit <changed> <failed> <msg>
   done
   a+=", \"use_sudo\": $(_jstr "$use_sudo")"
   printf '{"changed": %s, "failed": %s, "msg": %s, "repo": %s, "state": %s, "dest": %s, "invocation": {"module_args": {%s}}}\n' \
-    "$1" "$2" "$(_jstr "$3")" "$(_jstr "$name")" "$(_jstr "$state")" "$(_jstr "$dest")" "$a"
+    "$1" "$2" "$(_jstr "$3")" "$(_jstr "$name")" "$(_jstr "$state")" "$(_jstr "$dest")" "$a" >>"$_bm_res"
   [ "$2" = true ] && exit 1
   exit 0
 }
@@ -294,3 +308,16 @@ fi
 $S tee -- "$t" < "$W/new" > /dev/null 2>"$W/err" || _wfail "$(cat "$W/err")"
 $S mv -f -- "$t" "$dest" 2>"$W/err" || _wfail "$(cat "$W/err")"
 _emit true false "$msg"
+
+) >/dev/null &
+_bm_pid=$!
+wait "$_bm_pid"; _bm_rc=$?
+_bm_out=""; IFS= read -r -d '' _bm_out < "$_bm_res" 2>/dev/null
+_bm_doc="${_bm_out%$'\n'}"
+if [ -z "$_bm_doc" ]; then _bm_err="module produced no result (rc=$_bm_rc); see stderr"
+elif [[ "$_bm_doc" == *$'\n'* ]]; then _bm_err="module produced multiple results (rc=$_bm_rc)"
+elif [[ "$_bm_doc" != "{"*"}" ]]; then _bm_err="module produced an invalid result (rc=$_bm_rc); see stderr"
+else printf '%s\n' "$_bm_doc"; exit "$_bm_rc"; fi
+printf '{"changed": false, "failed": true, "msg": "%s"}\n' "$_bm_err"
+[ "$_bm_rc" -ne 0 ] && exit "$_bm_rc"
+exit 1

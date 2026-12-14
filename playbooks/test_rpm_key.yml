@@ -2,8 +2,9 @@
 # Test playbook for bash.rpm_key — removing a key ID that is not imported is a
 # safe no-op; then a full round trip with a throwaway key generated on the
 # target (gpg, scratch GNUPGHOME): import (changed), import again (idempotent:
-# the key ID is read from the key file), remove by long key ID (uses the LAST
-# 8 hex digits like rpm), remove again (no-op). block/always removes the test
+# the key ID is read from the key file), remove by long key ID (RPM 4 names the
+# key after the LAST 8 hex digits of the ID, RPM 6 after the full fingerprint;
+# both are checked), remove again (no-op). block/always removes the test
 # key from the RPM database and deletes the scratch files.
 #
 # Usage:
@@ -118,9 +119,16 @@
             gpg --batch --armor --export rpmkey@bashmods.invalid > {{ rk_dir | quote }}/test.asc
             chmod 0644 {{ rk_dir | quote }}/test.asc
             chmod 0755 {{ rk_dir | quote }}
-            gpg --batch --with-colons --show-keys {{ rk_dir | quote }}/test.asc | awk -F: '$1=="pub"{print $5; exit}'
+            gpg --batch --with-colons --show-keys {{ rk_dir | quote }}/test.asc | awk -F: '$1=="pub"{print $5} $1=="fpr"{print $10; exit}'
           register: rk_gen
           changed_when: false
+        # rpm names an imported key gpg-pubkey-<VERSION>-<RELEASE>. VERSION is the
+        # last 8 hex digits of the key ID on RPM 4 and the full fingerprint on RPM 6.
+        - name: Key ID, fingerprint and the gpg-pubkey VERSIONs rpm may use for them
+          ansible.builtin.set_fact:
+            rk_id: "{{ rk_gen.stdout_lines[0] }}"
+            rk_fpr: "{{ rk_gen.stdout_lines[1] }}"
+            rk_vers: "{{ [rk_gen.stdout_lines[0][-8:] | lower, rk_gen.stdout_lines[1] | lower] }}"
 
         - name: bash.rpm_key — import test key (expect changed)
           bash.rpm_key:
@@ -130,23 +138,23 @@
           bash.rpm_key:
             key: "{{ rk_dir }}/test.asc"
           register: rk_i2
-        - name: Query the gpg-pubkey package of the test key
-          ansible.builtin.command: rpm -q gpg-pubkey-{{ rk_gen.stdout[-8:] | lower }}
+        - name: Query the installed gpg-pubkey VERSIONs
+          ansible.builtin.command: rpm -q gpg-pubkey --qf '%{VERSION}\n'
           register: rk_q1
           changed_when: false
           failed_when: false
         - name: bash.rpm_key — remove by long key ID (expect changed)
           bash.rpm_key:
-            key: "{{ rk_gen.stdout }}"
+            key: "{{ rk_id }}"
             state: absent
           register: rk_d1
         - name: bash.rpm_key — remove again (no-op)
           bash.rpm_key:
-            key: "{{ rk_gen.stdout }}"
+            key: "{{ rk_id }}"
             state: absent
           register: rk_d2
         - name: Query again
-          ansible.builtin.command: rpm -q gpg-pubkey-{{ rk_gen.stdout[-8:] | lower }}
+          ansible.builtin.command: rpm -q gpg-pubkey --qf '%{VERSION}\n'
           register: rk_q2
           changed_when: false
           failed_when: false
@@ -156,17 +164,22 @@
             that:
               - rk_i1 is changed
               - rk_i2 is not changed
-              - rk_q1.rc == 0
+              - rk_q1.stdout_lines | intersect(rk_vers) | length > 0
               - rk_d1 is changed
               - rk_d2 is not changed
-              - rk_q2.rc != 0
+              - rk_q2.stdout_lines | intersect(rk_vers) | length == 0
             fail_msg: "bash.rpm_key round trip failed"
 
       always:
+        # RPM 6: rpmkeys --delete <fingerprint>; RPM 4: rpm --erase gpg-pubkey-<8 hex>.
         - name: CLEANUP — remove the test key from the RPM database (always)
-          ansible.builtin.command: rpm --erase --allmatches gpg-pubkey-{{ rk_gen.stdout[-8:] | lower }}
+          ansible.builtin.shell: >-
+            rpmkeys --delete {{ rk_fpr | quote }} 2>/dev/null
+            || rpm --erase --allmatches gpg-pubkey-{{ rk_id[-8:] | lower | quote }}
           become: true
-          when: rk_gen.stdout | default('') is match('^[0-9A-F]{16}$')
+          when:
+            - rk_id | default('') is match('^[0-9A-F]{16}$')
+            - rk_fpr | default('') is match('^[0-9A-F]{40}$')
           register: rk_clean
           changed_when: rk_clean.rc == 0
           failed_when: false

@@ -41,7 +41,7 @@ Every option of `ansible.builtin.rpm_key` is implemented.
 
 `key_id` was removed (it is not a brother option): use `key: <id>` with `state: absent`.
 
-Matching: installed keys are listed with `rpm -q gpg-pubkey --qf '%{VERSION}'`, which needs no sudo. On RPM 4 the VERSION is the last 8 hex digits of the key ID. A key matches when one value is a suffix of the other, so short IDs, long IDs and fingerprints all work. Removal runs `rpm --erase --allmatches gpg-pubkey-<version>`, or `rpmkeys --delete <version>` when the version is longer than 8 digits (RPM 6).
+Matching: installed keys are listed with `rpm -q gpg-pubkey --qf '%{VERSION}'`, which needs no sudo. On RPM 4 the VERSION is the last 8 hex digits of the key ID; on RPM 6 (Fedora 45) it is the full fingerprint in lower case. A key matches when one value is a suffix of the other, so short IDs, long IDs and fingerprints all work. Removal runs `rpm --erase --allmatches gpg-pubkey-<version>`, or `rpmkeys --delete <version>` when the version is longer than 8 digits (RPM 6).
 
 ## Return values
 
@@ -72,7 +72,7 @@ deploy ALL=(root) NOPASSWD: /usr/bin/rpm --import *, /usr/bin/rpm --erase --allm
 
 ## Limitations
 
-- RPM 6 removal (`rpmkeys --delete`) follows the brother's logic but has not been tested on an RPM 6 system.
+- RPM 6 import, idempotency and removal (`rpmkeys --delete`) were tested on Fedora 45 (rpm 6.1) with a v4 key. A v6 key (64-digit fingerprint) has not been tested.
 - Subkey IDs are only checked through `fingerprint`; the key ID used for matching is the primary key's.
 - No "not supported yet" options: every brother option is implemented.
 
